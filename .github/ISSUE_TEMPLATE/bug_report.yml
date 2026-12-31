@@ -7,18 +7,24 @@ body:
       value: |
         Check [troubleshooting](https://github.com/bilalsatti12/youtube-automation-agent/blob/master/docs/troubleshooting.md) first.
         **Remove keys, tokens, personal paths and channel data.** For security issues follow [SECURITY.md](https://github.com/bilalsatti12/youtube-automation-agent/blob/master/SECURITY.md).
+  - type: dropdown
+    id: area
+    attributes:
+      label: Where did the problem occur?
+      options:
+        - Browser demo or offline commands
+        - Installation or Setup Mode
+        - Dashboard or Creator Tools
+        - Manual Flow or FlowPilot
+        - Narration, captions or rendering
+        - Scheduling, uploads or analytics
+        - Other
   - type: textarea
     id: capability-check
     attributes:
-      label: Startup capability check
-      description: Run `npm start` and paste the `🔎 Capability check:` block (the ✓/✗ lines). This tells us exactly which stages are configured.
+      label: Environment and diagnostics
+      description: For local installs, include Node and browser versions. Share only the relevant sanitized lines from npm run doctor. For the web demo, include the browser and screen size.
       render: text
-      placeholder: |
-        🔎 Capability check:
-          ✓ Script & strategy generation
-          ✗ Voice narration (TTS) — ...
-    validations:
-      required: false
   - type: textarea
     id: what-happened
     attributes:
@@ -31,9 +37,9 @@ body:
     attributes:
       label: Steps to reproduce
       placeholder: |
-        1. npm run setup (chose Gemini)
-        2. npm start
-        3. ...
+        1. Open Creator Tools in Setup Mode.
+        2. Load the attached sample caption.
+        3. Change the font size and press Tab.
     validations:
       required: true
   - type: input

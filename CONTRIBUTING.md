@@ -2,11 +2,15 @@
 
 Start with the [offline shot planner](examples/README.md) or the [dashboard setup](README.md#getting-started). If you find a problem, [check existing issues](https://github.com/bilalsatti12/youtube-automation-agent/issues) and include a minimal example. Use [private reporting](SECURITY.md) for security concerns.
 
+[Choose a task](#choose-a-task) · [Set up a fork](#getting-started) · [Pick a test](#pick-a-test) · [Project structure](#project-structure) · [Review guidelines](CODE_OF_CONDUCT.md)
+
 ## First contributions
 
 [Find an open starter task](https://github.com/bilalsatti12/youtube-automation-agent/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22). Comment with a short proposed approach before starting to avoid duplicate work. A useful change fixes a specific user problem and includes a way to verify it.
 
 ### Choose a task
+
+If the starter list is empty, browse [unassigned requests for help](https://github.com/bilalsatti12/youtube-automation-agent/issues?q=is%3Aopen+is%3Aissue+label%3A%22help+wanted%22+no%3Aassignee). Search [open pull requests](https://github.com/bilalsatti12/youtube-automation-agent/pulls) for the issue number before writing code. If a fix is underway, an independent reproduction or an extra test case can help the author.
 
 These links show unassigned volunteer tasks. Check the latest comments before starting. If someone is already working on a fix, [find an issue with no comments](https://github.com/bilalsatti12/youtube-automation-agent/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22+no%3Aassignee+comments%3A0).
 
@@ -50,6 +54,17 @@ Other ways to help
 
 Use the [issue form](https://github.com/bilalsatti12/youtube-automation-agent/issues/new/choose) for unexpected results. These tasks require no channel access, model credits or uploads.
 
+## Pick a test
+
+| What changed | Run locally | Show in the pull request |
+| --- | --- | --- |
+| Offline captions or storyboard tools | `npm run test:offline` | A short input and the expected text or timing |
+| Narration, moderation or source validation | `npm run test:services` | One rejected input and one valid input |
+| Dashboard or Creator Tools | `npm run test:dashboard` | The interaction at mobile and desktop widths |
+| Video assembly or integrations | `npm test` | Which media checks ran and which dependencies were unavailable |
+
+For a bug fix, run the smallest relevant test before and after your change. Use temporary data and keep live uploads and paid providers out of test runs. The [CI workflow](.github/workflows/ci.yml) lists the full sequence. If a first contribution says **Awaiting approval**, a maintainer can start the run without another commit.
+
 ## Verification options
 
 - Run `npm run test:dashboard` after installing Chromium. The command uses disposable data, a private browser context and a simulated clipboard. Both browser checks must pass.
@@ -68,7 +83,7 @@ Run `GITHUB_REPOSITORY=owner/repo node scripts/growth/criticality.js` with GitHu
 
 1. **One concern per PR.** Explain the user-visible change and link the issue where possible. If your change has independent parts, stack them as separate PRs.
 2. **Don't regenerate `package-lock.json`** unless your PR is specifically about dependencies. Lockfile churn hides real changes and is a supply-chain review burden.
-3. **Lint and tests must pass** — CI runs `npm run lint` and `npm test` on every PR. If you fix a bug, add a regression test in `test.js` (see the existing `SystemTest` methods for the pattern).
+3. **Lint and tests must pass** — CI runs `npm run lint` and `npm test` on every PR. If you fix a bug, add a regression test in the relevant suite under `scripts/tests/` or in `test.js` for system behavior.
 4. **Rebase on `master`** before opening or updating a PR.
 5. **Describe how you tested it.** "Ran `npm start`, generated a video with Gemini-only credentials, verified a real .mp4 appeared in `data/videos/`" beats any amount of code description.
 
@@ -154,13 +169,7 @@ Use the [bug report form](https://github.com/bilalsatti12/youtube-automation-age
 
 ## Maintainer development workflow
 
-The creator authorizes routine commits and pushes of verified non-secret project source to `https://github.com/bilalsatti12/youtube-automation-agent.git` on `master`.
-
-For every task, inspect Git status and preserve existing work; implement and verify the requested changes; run relevant tests and lint; review every changed/new/untracked source file; commit all intended source, tests, safe configuration examples, scripts and documentation; push `master`; verify the remote SHA matches local HEAD; and report that SHA and push status.
-
-Preserve the original public upstream as a fetch source. Never push to the original author's repository, force-push, reset history or overwrite unrelated work without explicit authorization. Exclude `.env`, API keys, OAuth credentials/tokens, runtime SQLite databases, generated/imported videos/audio/images, local backup archives, dependencies and private logs.
-
-The current backup requirement is GitHub source preservation. This repository is public, so keep private channel research and strategy out of tracked files. Off-device cloud/external/encrypted backup setup is deferred by the creator. Do not request a destination/passphrase again or block development on off-device backup availability. GitHub source does not include the runtime database/media; make no claim of full disaster recovery.
+Open a focused pull request against `master` in [this repository](https://github.com/bilalsatti12/youtube-automation-agent). Contributors can work from a fork. Maintainers should verify the reviewed commit and CI results before merging. Keep local databases, credentials, channel research and private media out of Git. Back up runtime data separately from source code.
 
 ## Mind Decode US manual production policy
 

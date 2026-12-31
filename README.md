@@ -1,12 +1,30 @@
 # YouTube Automation Agent — open-source video studio for YouTube and Shorts
 
-[YouTube Automation Agent](https://youtube-automation-agent-lime.vercel.app/) helps you turn a script into a timed storyboard, subtitle files and a locally rendered MP4. This edition by Bilal Khurshid connects the browser editor to a self-hosted Node.js dashboard. Plan shots without signing in, then use FFmpeg on your computer to render videos and cut Shorts. Optional AI writing and scheduled uploads require setup. Connected services may charge fees.
+[![License MIT](https://img.shields.io/badge/license-MIT-2563eb)](LICENSE) [![Node.js](https://img.shields.io/badge/Node.js-22.9%2B-166534)](package.json) [![CI](https://github.com/bilalsatti12/youtube-automation-agent/actions/workflows/ci.yml/badge.svg?branch=master)](https://github.com/bilalsatti12/youtube-automation-agent/actions/workflows/ci.yml)
+
+Turn a script into a **timed storyboard**, edit captions and thumbnails, then render an MP4 locally with FFmpeg. Review the result before scheduling a YouTube upload or cutting a vertical Short.
 
 [![Live Demo](https://img.shields.io/badge/Live_Demo-Storyboard_Editor-d64b12?style=for-the-badge)](https://youtube-automation-agent-lime.vercel.app/#demo)
 
-**[Download ZIP](https://github.com/bilalsatti12/youtube-automation-agent/archive/refs/heads/master.zip)** · **[Try the offline demo](examples/README.md)** · **[Install the dashboard](#getting-started)** · [API reference](docs/api.md) · [Contribute](CONTRIBUTING.md)
+**[Download ZIP](https://github.com/bilalsatti12/youtube-automation-agent/archive/refs/heads/master.zip)** · [Install the dashboard](#getting-started) · [Screenshots](#explore-the-dashboard) · [API](docs/api.md) · [Get help](SUPPORT.md) · [Contribute](CONTRIBUTING.md)
 
-[![License MIT](https://img.shields.io/badge/license-MIT-2563eb)](LICENSE) [![Node.js](https://img.shields.io/badge/Node.js-22.9%2B-166534)](package.json) [![CI](https://github.com/bilalsatti12/youtube-automation-agent/actions/workflows/ci.yml/badge.svg?branch=master)](https://github.com/bilalsatti12/youtube-automation-agent/actions/workflows/ci.yml)
+[![YouTube Automation Agent dashboard with channel overview and production queue](assets/screenshots/phase4-overview.png)](assets/screenshots/phase4-overview.png)
+
+*Local dashboard with sample data. Select the screenshot to inspect it at full size.*
+
+## Choose your starting point
+
+| Goal | First step | What you need |
+| --- | --- | --- |
+| See how a script becomes a video | [Follow the eight-second edit](#try-an-eight-second-video-project) | A browser |
+| Make captions for your own script | [Create SRT or WebVTT](#try-a-script-without-installing-packages) | Node.js and a UTF-8 text file |
+| Check local video rendering | [Render the three-second 1080p sample](#render-a-sample-video-without-an-api-key) | Installed dependencies, Chromium and FFmpeg |
+| Produce a full episode | [Review narration, shots and artwork](docs/manual-flow-shot-production.md) | Local dashboard, your recording and approved media |
+| Publish or measure a video | [Connect YouTube](#youtube-api-configuration) | A channel, OAuth and the required permissions |
+
+The browser demo covers planning. The self-hosted dashboard stores projects locally. You can try the examples without keys. Check [provider requirements](docs/providers.md) before enabling optional services that may charge fees.
+
+**Already installed?** [Find a workflow](#choose-a-workflow) · [Troubleshoot setup](docs/troubleshooting.md) · [Check CI](https://github.com/bilalsatti12/youtube-automation-agent/actions/workflows/ci.yml) · [Read the FAQ](#frequently-asked-questions)
 
 ## Try an eight-second video project
 
@@ -32,6 +50,67 @@ You should see the same three time ranges. For a script read at a different pace
 [Browse good first issues](https://github.com/bilalsatti12/youtube-automation-agent/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22) · [Run offline tests](CONTRIBUTING.md#try-a-change-without-installing-dependencies) · [Accessibility](ACCESSIBILITY.md) · [Release notes](CHANGELOG.md)
 
 **First pull request?** [Find a task with no comments](https://github.com/bilalsatti12/youtube-automation-agent/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22+no%3Aassignee+comments%3A0) or [choose by skill](CONTRIBUTING.md#choose-a-task). You can test the command-line tools with Node.js alone, without an API key or a YouTube account.
+
+## Getting Started
+
+**Just exploring?** Run the [shot planner example](examples/README.md) with Node.js alone. For the dashboard, use a current Node.js LTS release and npm. The package declares Node.js 22.9 as its minimum for the dashboard. Node.js 24 matches the CI environment. Git is optional.
+
+To verify a download after installing dependencies and Chromium, run `npm run test:dashboard`. It starts a temporary Setup Mode instance on localhost, checks the navigation and storyboard controls at two widths, then removes its test data. It does not need your channel credentials.
+
+### 1. Get the source
+
+[Download and extract the ZIP](https://github.com/bilalsatti12/youtube-automation-agent/archive/refs/heads/master.zip), then open a terminal in the folder containing `package.json`. If you use Git, run these commands instead.
+
+```bash
+git clone https://github.com/bilalsatti12/youtube-automation-agent.git
+cd youtube-automation-agent
+```
+
+### 2. Install and start
+
+```bash
+npm ci
+npx playwright install chromium
+npm run doctor
+npm start
+```
+
+Open [the dashboard](http://127.0.0.1:3456) and select **Production readiness**. A fresh install starts in Setup Mode. You can explore the dashboard without API keys. Provider generation, scheduling and publishing stay disabled.
+
+If the browser cannot connect, check the port printed in the terminal and try [the health endpoint](http://127.0.0.1:3456/health). On Linux, missing Chromium libraries may require `npx playwright install --with-deps chromium`. See [Troubleshooting](docs/troubleshooting.md).
+
+### 3. Connect services when ready
+
+Stop the server with Ctrl+C. Run `npm run walkthrough` to set up the services you intend to use. Review [provider options](docs/providers.md) and [YouTube configuration](#youtube-api-configuration) first. Set `STUDIO_SETUP_MODE=false` in your local `.env` only when you want connected features, then restart with `npm start`. The app checks credentials before leaving Setup Mode.
+
+> [!IMPORTANT]
+> Keep the dashboard on localhost. Never share your `.env`, OAuth tokens or private analytics. External providers may receive prompts or media and charge for usage. Check the selected channel, media rights and final playback before approving an upload.
+
+## Explore the dashboard
+
+*These screenshots use sample data. Select any image to view it at full size.*
+
+| Write and revise a script | Track videos by status |
+| --- | --- |
+| [![Creator Tools script editor with paragraph navigation and version history](assets/screenshots/phase4-studio.png)](assets/screenshots/phase4-studio.png) | [![Content pipeline board showing review, scheduled and published videos](assets/screenshots/phase4-pipeline.png)](assets/screenshots/phase4-pipeline.png) |
+
+| Design a thumbnail | Check free and local features |
+| --- | --- |
+| [![Thumbnail Studio canvas and layer controls](assets/screenshots/phase4-thumbnails.png)](assets/screenshots/phase4-thumbnails.png) | [![Creator Tools guide to offline and account requirements](assets/screenshots/phase4-free.png)](assets/screenshots/phase4-free.png) |
+
+## Choose a workflow
+
+| I want to… | Start here |
+| --- | --- |
+| Find a topic and write a script | [Plan an episode](docs/features.md#autonomous-channel-operator) and [check the sources](docs/features.md#evidence-desk). |
+| Fix a shot or replace narration | [Review individual scenes](docs/features.md#scene-repair-studio-and-narration) before rebuilding the video. |
+| Improve YouTube SEO | [Check titles, descriptions and tags](docs/features.md#discoverability-preflight) and review thumbnail options. |
+| Repurpose a long video | [Create a vertical Shorts draft](docs/features.md#shorts-repurposing-studio) with captions. |
+| Manage a channel | [Schedule uploads](docs/features.md#automation-schedule), [review audience retention](docs/features.md#scene-aware-retention) and [manage comments](docs/features.md#audience-engagement-studio). |
+
+| Plan an episode | Review a production |
+| --- | --- |
+| [![Channel operator planning screen](assets/screenshots/phase4-operator.png)](assets/screenshots/phase4-operator.png) | [![Content review screen](assets/screenshots/phase4-review.png)](assets/screenshots/phase4-review.png) |
 
 ## Try a script without installing packages
 
@@ -84,20 +163,6 @@ console.log(draft(narration, 150, true));
 
 `importPlan` takes a version 2 storyboard object and returns scenes and an estimated shot plan. `draft` takes plain text and a pace of 40–400 words per minute. Omit the last argument for SRT or pass `true` for WebVTT. Review timing against recorded audio.
 
-## Explore the dashboard
-
-[![YouTube Automation Agent dashboard with channel overview and production queue](assets/screenshots/phase4-overview.png)](assets/screenshots/phase4-overview.png)
-
-*These screenshots use sample data. Select any image to view it at full size.*
-
-| Write and revise a script | Track videos by status |
-| --- | --- |
-| [![Creator Tools script editor with paragraph navigation and version history](assets/screenshots/phase4-studio.png)](assets/screenshots/phase4-studio.png) | [![Content pipeline board showing review, scheduled and published videos](assets/screenshots/phase4-pipeline.png)](assets/screenshots/phase4-pipeline.png) |
-
-| Design a thumbnail | Check free and local features |
-| --- | --- |
-| [![Thumbnail Studio canvas and layer controls](assets/screenshots/phase4-thumbnails.png)](assets/screenshots/phase4-thumbnails.png) | [![Creator Tools guide to offline and account requirements](assets/screenshots/phase4-free.png)](assets/screenshots/phase4-free.png) |
-
 ## Record the storyboard demo locally
 
 After [installation](#getting-started), run `npm run demo:storyboard`. Chromium opens the dashboard importer in an isolated page, imports [three sample scenes](examples/storyboard.json) and selects the narration. The command checks scene count and narration, then saves a silent 720p recording under `temp/` and prints its path. It never opens your channel database. Run `npx playwright install chromium --only-shell` if the browser is missing.
@@ -147,55 +212,6 @@ For an illustrated or faceless YouTube video, import the recording and artwork, 
 
 [Manual Google Flow workflow](docs/manual-flow-shot-production.md) · [Character consistency](docs/mind-decode-us-visual-production.md) · [Optional FlowPilot extension](docs/flowpilot-integration.md)
 
-## Choose a workflow
-
-| I want to… | Start here |
-| --- | --- |
-| Find a topic and write a script | [Plan an episode](docs/features.md#autonomous-channel-operator) and [check the sources](docs/features.md#evidence-desk). |
-| Fix a shot or replace narration | [Review individual scenes](docs/features.md#scene-repair-studio-and-narration) before rebuilding the video. |
-| Improve YouTube SEO | [Check titles, descriptions and tags](docs/features.md#discoverability-preflight) and review thumbnail options. |
-| Repurpose a long video | [Create a vertical Shorts draft](docs/features.md#shorts-repurposing-studio) with captions. |
-| Manage a channel | [Schedule uploads](docs/features.md#automation-schedule), [review audience retention](docs/features.md#scene-aware-retention) and [manage comments](docs/features.md#audience-engagement-studio). |
-
-| Plan an episode | Review a production |
-| --- | --- |
-| [![Channel operator planning screen](assets/screenshots/phase4-operator.png)](assets/screenshots/phase4-operator.png) | [![Content review screen](assets/screenshots/phase4-review.png)](assets/screenshots/phase4-review.png) |
-
-## Getting Started
-
-**Just exploring?** Run the [shot planner example](examples/README.md) with Node.js alone. For the dashboard, use a current Node.js LTS release and npm. The package declares Node.js 22.9 as its minimum for the dashboard. Use Node.js 24 LTS for a fresh installation. Git is optional.
-
-To verify a download after installing dependencies and Chromium, run `npm run test:dashboard`. It starts a temporary Setup Mode instance on localhost, checks the navigation and storyboard controls at two widths, then removes its test data. It does not need your channel credentials.
-
-### 1. Get the source
-
-[Download and extract the ZIP](https://github.com/bilalsatti12/youtube-automation-agent/archive/refs/heads/master.zip), then open a terminal in the folder containing `package.json`. If you use Git, run these commands instead.
-
-```bash
-git clone https://github.com/bilalsatti12/youtube-automation-agent.git
-cd youtube-automation-agent
-```
-
-### 2. Install and start
-
-```bash
-npm ci
-npx playwright install chromium
-npm run doctor
-npm start
-```
-
-Open [the dashboard](http://127.0.0.1:3456) and select **Production readiness**. A fresh install starts in Setup Mode. You can explore the dashboard without API keys. Provider generation, scheduling and publishing stay disabled.
-
-If the browser cannot connect, check the port printed in the terminal and try [the health endpoint](http://127.0.0.1:3456/health). On Linux, missing Chromium libraries may require `npx playwright install --with-deps chromium`. See [Troubleshooting](docs/troubleshooting.md).
-
-### 3. Connect services when ready
-
-Stop the server with Ctrl+C. Run `npm run walkthrough` to set up the services you intend to use. Review [provider options](docs/providers.md) and [YouTube configuration](#youtube-api-configuration) first. Set `STUDIO_SETUP_MODE=false` in your local `.env` only when you want connected features, then restart with `npm start`. The app checks credentials before leaving Setup Mode.
-
-> [!IMPORTANT]
-> Keep the dashboard on localhost. Never share your `.env`, OAuth tokens or private analytics. External providers may receive prompts or media and charge for usage. Check the selected channel, media rights and final playback before approving an upload.
-
 ## YouTube API Configuration
 
 <details>
@@ -230,6 +246,8 @@ config/credentials.json
 **Will this grow my channel automatically?** The tools help you prepare videos and evaluate results. Views, monetization and audience growth depend on the content and its viewers.
 
 ## Developers and contributors
+
+[Open bugs](https://github.com/bilalsatti12/youtube-automation-agent/issues?q=is%3Aissue+is%3Aopen+label%3Abug) · [Pull requests](https://github.com/bilalsatti12/youtube-automation-agent/pulls) · [Test guide](CONTRIBUTING.md#pick-a-test) · [Community guidelines](CODE_OF_CONDUCT.md) · [Report a vulnerability](SECURITY.md#reporting-a-vulnerability)
 
 The Node.js and Express server connects the dashboard, SQLite storage and specialized agents. Explore the [HTTP API](docs/api.md), [feature guide](docs/features.md), [provider integrations](docs/providers.md) and [changelog](CHANGELOG.md).
 

@@ -1,15 +1,18 @@
-## What & why
+## What changes for the user?
 
-<!-- One paragraph: what this changes and the problem it solves. Link the issue if one exists. -->
+<!-- Link the issue and give one concrete before-and-after example. Use “Fixes #123” only for a complete fix. -->
 
-## Checklist
+## How to verify
 
-- [ ] One focused concern per PR (split unrelated changes into separate PRs)
-- [ ] No `package-lock.json` regeneration unless the PR is specifically about dependencies
-- [ ] `npm run lint` passes
-- [ ] `npm test` passes (add a test if you fixed a bug)
-- [ ] Rebased on current `master`
+<!-- Include the smallest reproduction, exact commands and results. Note skipped checks, operating system and Node version. For UI changes include a sanitized desktop or mobile example. -->
 
-## How I tested it
+## Review checklist
 
-<!-- What you ran and what you observed. -->
+- [ ] The change addresses one concern and is based on current `master`.
+- [ ] I added a regression test for a bug fix or explained how I verified the change.
+- [ ] I ran the [relevant checks](https://github.com/bilalsatti12/youtube-automation-agent/blob/master/CONTRIBUTING.md#pick-a-test) and reported any limitations.
+- [ ] The diff excludes credentials, private channel data, generated media and unrelated lockfile changes.
+
+## Impact on existing projects
+
+<!-- Mention any migration, setup, provider cost, approval or compatibility changes. Distinguish local fixtures from live provider tests. Remove this section if it does not apply. -->

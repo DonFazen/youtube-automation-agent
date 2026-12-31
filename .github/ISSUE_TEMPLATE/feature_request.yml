@@ -2,6 +2,10 @@ name: Feature request
 description: Suggest an improvement or new capability
 labels: [enhancement]
 body:
+  - type: markdown
+    attributes:
+      value: |
+        [Search existing requests](https://github.com/bilalsatti12/youtube-automation-agent/issues?q=is%3Aissue+label%3Aenhancement) before opening a new one. Use sample data and omit private channel information.
   - type: textarea
     id: problem
     attributes:
@@ -19,6 +23,12 @@ body:
     id: alternatives
     attributes:
       label: Alternatives you've considered
+  - type: textarea
+    id: outcome
+    attributes:
+      label: How would you verify the improvement?
+      description: Give a short input, the action you would take and the result you expect. Mention whether the workflow must work offline.
+      placeholder: Open a three-scene storyboard, export the shot list and check that all three timestamps are preserved.
   - type: checkboxes
     id: contribution
     attributes:
