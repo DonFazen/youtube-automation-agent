@@ -2264,7 +2264,7 @@
       if (idx < 0) return;
       const c = state.subs.cues[idx];
       if (blockedByCueTime([c])) return;
-      const words = c.text.trim().split(/\s+/);
+      const words = [...c.text.matchAll(/\S+/g)];
       if (words.length < 2) return showToast('To split a cue, enter at least two words separated by a space.', 'warning');
       const startMs = Math.round(Math.max(0, Number(c.start) || 0) * 1000);
       const endMs = Math.round(Math.max(0, Number(c.end) || 0) * 1000);
@@ -2273,10 +2273,11 @@
         return showToast('To split a cue, its duration must be at least 2 ms so both halves have positive length.', 'warning');
       }
       const mid = midMs / 1000;
-      const half = Math.ceil(words.length / 2);
+      // Cut at the first word of the second half so internal line breaks survive.
+      const cut = words[Math.ceil(words.length / 2)].index;
       state.subs.cues.splice(idx, 1,
-        { id: `${c.id}_a`, start: c.start, end: mid, text: words.slice(0, half).join(' ') },
-        { id: `${c.id}_b`, start: mid, end: c.end, text: words.slice(half).join(' ') }
+        { id: `${c.id}_a`, start: c.start, end: mid, text: c.text.slice(0, cut).trim() },
+        { id: `${c.id}_b`, start: mid, end: c.end, text: c.text.slice(cut).trim() }
       );
       markSubsDirty();
       renderAudioSubsPanel();
