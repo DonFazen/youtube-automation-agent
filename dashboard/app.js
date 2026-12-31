@@ -234,13 +234,16 @@ function renderJobs(jobs) {
     return;
   }
   const stages = ['strategy', 'script', 'thumbnail', 'seo', 'production', 'quality_review'];
-  container.innerHTML = jobs.slice(0, 6).map(job => {
+  const focused = document.activeElement?.dataset.resumeStageFor;
+  const choices = new Map(Array.from(container.querySelectorAll('[data-resume-stage-for]'))
+    .filter(select => select.dataset.changed).map(select => [select.dataset.resumeStageFor, select.value]));
+  container.innerHTML = jobs.map(job => {
     const checkpoints = Array.isArray(job.checkpoints) ? job.checkpoints : [];
     const completed = new Set(checkpoints.filter(item => item.status === 'completed').map(item => item.stage));
     const mediaTasks = Array.isArray(job.mediaTasks) ? job.mediaTasks : [];
     const mediaCompleted = mediaTasks.filter(item => item.status === 'succeeded').length;
     const mediaProviders = [...new Set(mediaTasks.map(item => label(item.provider)))].join(', ');
-    const resumeFrom = stages.find(stage => !completed.has(stage)) || 'quality_review';
+    const resumeFrom = choices.get(job.id) || stages.find(stage => !completed.has(stage)) || 'quality_review';
     const recoverable = ['failed', 'interrupted'].includes(job.status);
     return `
     <article class="job-card">
@@ -252,9 +255,15 @@ function renderJobs(jobs) {
         <div class="progress"><i style="width:${Math.max(0, Math.min(100, job.progress || 0))}%"></i></div>
       </div>
       ${['queued', 'running'].includes(job.status) ? `<button class="text-button" data-cancel-job="${escapeHTML(job.id)}">Cancel</button>` : ''}
-      ${recoverable ? `<div class="job-recovery"><select data-resume-stage-for="${escapeHTML(job.id)}" aria-label="Stage to resume from">${stages.map(stage => `<option value="${stage}" ${stage === resumeFrom ? 'selected' : ''}>${escapeHTML(label(stage))}</option>`).join('')}</select><button class="button secondary small" data-resume-job="${escapeHTML(job.id)}">Resume</button></div>` : ''}
+      ${recoverable ? `<div class="job-recovery"><select data-resume-stage-for="${escapeHTML(job.id)}" aria-label="Stage to resume from for ${escapeHTML(job.title || job.topic || job.id)}">${stages.map(stage => `<option value="${stage}" ${stage === resumeFrom ? 'selected' : ''}>${escapeHTML(label(stage))}</option>`).join('')}</select><button class="button secondary small" data-resume-job="${escapeHTML(job.id)}">Resume</button></div>` : ''}
     </article>`;
   }).join('');
+  for (const select of container.querySelectorAll('[data-resume-stage-for]')) {
+    const id = select.dataset.resumeStageFor;
+    if (choices.has(id)) select.dataset.changed = 'true';
+    select.addEventListener('change', () => { select.dataset.changed = 'true'; });
+    if (id === focused) select.focus({ preventScroll: true });
+  }
 }
 
 function renderSchedule(schedule, selector) {
@@ -986,7 +995,7 @@ function populateSettings(profile = {}, settings = {}, providers = []) {
 function updateViewTitle() {
   const active = document.querySelector('.nav-item.active');
   const name = active?.dataset.title || active?.textContent.trim() || ui.currentView;
-  document.title = `${name} · ${ui.state?.profile?.channel_name || 'Creator Studio'}`;
+  document.title = `${name} · YouTube Automation Agent`;
 }
 
 function switchView(view, updateHash = true) {

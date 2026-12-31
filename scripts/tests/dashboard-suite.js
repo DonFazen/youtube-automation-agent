@@ -18,6 +18,7 @@ async function serve() {
 }
 
 async function verify() {
+  if (process.argv.includes('--layout')) return verifyWorkspace(['dashboard-layout.js']);
   // Each studio suite saves designs and needs its own initially empty workspace.
   await verifyWorkspace(['creator-studio-regressions-browser.js']);
   await verifyWorkspace(['creator-studio-browser.js', 'dashboard-navigation.js', 'storyboard-browser.js']);
@@ -35,7 +36,7 @@ async function verifyWorkspace(scripts) {
         recursive: true,
         filter: async file => {
           const entry = await fs.lstat(file);
-          return entry.isDirectory() || (entry.isFile() && /\.(js|html|css|sql)$|[/\\]package\.json$/.test(file));
+          return entry.isDirectory() || (entry.isFile() && /\.(js|html|css|sql|svg)$|[/\\]package\.json$/.test(file));
         }
       });
     }
@@ -55,7 +56,7 @@ async function verifyWorkspace(scripts) {
     for (const script of scripts) {
       const result = await promisify(execFile)(process.execPath, [path.join(__dirname, script)], {
         env: { ...process.env, STUDIO_ACCEPTANCE_URL: 'http://127.0.0.1:' + port },
-        timeout: 120000
+        timeout: script === 'dashboard-layout.js' ? 300000 : 120000
       });
       process.stdout.write(result.stdout);
     }
