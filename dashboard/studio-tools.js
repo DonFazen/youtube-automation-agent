@@ -2181,10 +2181,15 @@
       preview.style.backgroundColor = `${backgroundColor || '#000000'}CC`;
     };
     applyStyle();
-    $('#sub-style-size').addEventListener('input', e => {
+    const size = $('#sub-style-size');
+    size.addEventListener('input', e => {
       state.subs.style.fontSize = subtitleFontSize(e.target.value);
       markSubsDirty();
       applyStyle();
+    });
+    // Keep partial numbers editable; only show the applied size on commit.
+    size.addEventListener('change', () => {
+      size.value = state.subs.style.fontSize;
     });
     $('#sub-style-color').addEventListener('input', e => {
       state.subs.style.textColor = e.target.value;
