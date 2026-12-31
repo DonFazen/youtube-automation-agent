@@ -258,10 +258,12 @@ The Node.js and Express server connects the dashboard, SQLite storage and specia
 
 [Get support](SUPPORT.md) · [Development roadmap](docs/roadmap.md) · [Verified output submission guide](examples/README.md#made-with-youtube-automation-agent)
 
-## Maintainer and license
+## Project leadership and license
 
-[Bilal Khurshid](https://github.com/bilalsatti12) maintains **YouTube Automation Agent** with contributions from the open-source community.
+**Project Lead & Lead Developer — [Bilal Khurshid](https://github.com/bilalsatti12)**
 
-This edition builds on the original MIT-licensed project and adds [character reference review](https://github.com/bilalsatti12/youtube-automation-agent/commit/372c52e9819a3c4afc6358c032414d4655a0d182), [FlowPilot integration](https://github.com/bilalsatti12/youtube-automation-agent/commit/77f1b3affa221f1ea6baa8f877e2ed573ed8bb66) and [narration-driven shot planning](https://github.com/bilalsatti12/youtube-automation-agent/commit/0b51d9465ec7a9f3577851773d1c945a7a559518).
+Bilal leads development of YouTube Automation Agent alongside the open-source community.
 
-[MIT license and original copyright](LICENSE) · [Provider acknowledgments](docs/providers.md#acknowledgments) · [Commit history](https://github.com/bilalsatti12/youtube-automation-agent/commits/master/)
+Project milestones include [character reference review](https://github.com/bilalsatti12/youtube-automation-agent/commit/372c52e9819a3c4afc6358c032414d4655a0d182), [FlowPilot integration](https://github.com/bilalsatti12/youtube-automation-agent/commit/77f1b3affa221f1ea6baa8f877e2ed573ed8bb66) and [narration-driven shot planning](https://github.com/bilalsatti12/youtube-automation-agent/commit/0b51d9465ec7a9f3577851773d1c945a7a559518).
+
+[MIT license and copyright](LICENSE) · [Provider acknowledgments](docs/providers.md#acknowledgments) · [Commit history](https://github.com/bilalsatti12/youtube-automation-agent/commits/master/)
