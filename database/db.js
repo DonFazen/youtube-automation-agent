@@ -1163,26 +1163,29 @@ class Database {
   }
 
   async updateGenerationJob(id, changes = {}) {
-    const current = await this.getGenerationJob(id);
-    if (!current) return null;
-    const details = { ...(current.details || {}), ...(changes.details || {}) };
-    await this.executeQuery(
-      `UPDATE generation_jobs SET status = ?, stage = ?, progress = ?, production_id = ?,
-        title = ?, error = ?, details = ?, cancel_requested = ?, updated_at = datetime('now'),
-        completed_at = ? WHERE id = ?`,
-      [
-        changes.status ?? current.status,
-        changes.stage ?? current.stage,
-        changes.progress ?? current.progress,
-        changes.productionId ?? current.production_id,
-        changes.title ?? current.title,
-        changes.error === undefined ? current.error : changes.error,
-        JSON.stringify(details),
-        changes.cancelRequested === undefined ? current.cancel_requested : Number(changes.cancelRequested),
-        changes.completedAt === undefined ? current.completed_at : changes.completedAt,
-        id
-      ]
-    );
+    // Patch only supplied fields against the live row. A stale progress event must
+    // never write an earlier cancel flag, reason or terminal state back to SQLite.
+    const fields = ['updated_at = datetime(\'now\')'];
+    const params = [];
+    const put = (column, value) => {
+      fields.push(`${column} = ?`);
+      params.push(value);
+    };
+    if (changes.status != null) put('status', changes.status);
+    if (changes.stage != null) put('stage', changes.stage);
+    if (changes.progress != null) put('progress', changes.progress);
+    if (changes.productionId != null) put('production_id', changes.productionId);
+    if (changes.title != null) put('title', changes.title);
+    if (changes.error !== undefined) put('error', changes.error);
+    if (changes.completedAt !== undefined) put('completed_at', changes.completedAt);
+    if (changes.cancelRequested !== undefined) put('cancel_requested', Number(changes.cancelRequested));
+    const entries = Object.entries(changes.details || {}).filter(([, value]) => value !== undefined);
+    if (entries.length) {
+      const pairs = entries.map(() => '?, json(?)').join(', ');
+      fields.push(`details = json_set(COALESCE(details, '{}'), ${pairs})`);
+      for (const [key, value] of entries) params.push('$.' + JSON.stringify(key), JSON.stringify(value));
+    }
+    await this.executeQuery(`UPDATE generation_jobs SET ${fields.join(', ')} WHERE id = ?`, [...params, id]);
     return this.getGenerationJob(id);
   }
 
