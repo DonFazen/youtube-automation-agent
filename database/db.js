@@ -772,6 +772,7 @@ class Database {
       created_at TEXT NOT NULL,
       updated_at TEXT NOT NULL
     )`);
+    await this.ensureColumns('creator_assets', { search_text: 'TEXT' });
     await this.executeQuery('CREATE INDEX IF NOT EXISTS idx_creator_assets_sha ON creator_assets(sha256)');
     await this.executeQuery('CREATE INDEX IF NOT EXISTS idx_creator_assets_kind ON creator_assets(kind)');
     await this.executeQuery(`CREATE TABLE IF NOT EXISTS creator_subtitle_docs (
@@ -834,7 +835,7 @@ class Database {
   }
 
   async ensureColumns(tableName, columns) {
-    const allowedTables = new Set(['production_scenes', 'channel_strategies', 'discoverability_audits', 'channel_profiles', 'content_ideas']);
+    const allowedTables = new Set(['production_scenes', 'channel_strategies', 'discoverability_audits', 'channel_profiles', 'content_ideas', 'creator_assets']);
     if (!allowedTables.has(tableName)) throw new Error(`Unsupported migration table: ${tableName}`);
     const existing = new Set((await this.getAllRows(`PRAGMA table_info(${tableName})`)).map(column => column.name));
     for (const [columnName, definition] of Object.entries(columns)) {

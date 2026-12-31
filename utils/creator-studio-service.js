@@ -66,8 +66,19 @@ function estimateDurationSec(words, paceWpm = 150) {
   return words > 0 ? Math.round((words / safePace) * 600) / 10 : 0;
 }
 
+function draftScope(scope) {
+  if (typeof scope !== 'string' || !scope.trim() || scope.length > 120 || scope.includes('\0')) {
+    throw httpError(400, 'Draft scope must contain 1 to 120 characters.');
+  }
+  return scope;
+}
+
+function assetSearchText(name, original, tags) {
+  return [name, original, tags].join('\n').normalize('NFC').toLowerCase();
+}
+
 function detectBinaryMime(buffer, fileName = '') {
-  if (!Buffer.isBuffer(buffer) || buffer.length < 4) return null;
+  if (!Buffer.isBuffer(buffer) || buffer.length === 0) return null;
   if (buffer.length >= 8 && buffer.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))) {
     return { mime: 'image/png', ext: '.png', group: 'image' };
   }
@@ -103,7 +114,7 @@ function detectBinaryMime(buffer, fileName = '') {
   const lower = String(fileName || '').toLowerCase();
   if (/\.(srt|vtt|txt|json|tsv)$/.test(lower)) {
     // Ensure valid UTF-8 text without NUL bytes
-    if (buffer.includes(0x00)) return null;
+    if (buffer.includes(0x00) || !require('node:buffer').isUtf8(buffer)) return null;
     if (lower.endsWith('.vtt')) return { mime: 'text/vtt', ext: '.vtt', group: 'subtitle' };
     if (lower.endsWith('.srt')) return { mime: 'application/x-subrip', ext: '.srt', group: 'subtitle' };
     if (lower.endsWith('.json')) return { mime: 'application/json', ext: '.json', group: 'storyboard' };
@@ -135,23 +146,29 @@ function formatTimestamp(seconds, separator = '.') {
   return `${String(hrs).padStart(2, '0')}:${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}${separator}${String(ms).padStart(3, '0')}`;
 }
 
-function parseSubtitles(rawText) {
+function parseSubtitles(rawText, { strict = false } = {}) {
   const normalized = String(rawText || '').replace(/^\uFEFF/, '').replace(/\r\n/g, '\n').replace(/\r/g, '\n');
   const stripped = normalized.replace(/^WEBVTT[^\n]*\n+/i, '').trim();
   if (!stripped) return [];
-  const blocks = stripped.split(/\n{2,}/);
+  const blocks = stripped.split(/\n(?:[ \t]*\n)+/);
+  function malformed() {
+    if (strict) throw httpError(400, `Invalid subtitle block after ${cues.length} readable cues. Check text and timestamps.`);
+  }
   const cues = [];
   for (const block of blocks) {
     const lines = block.split('\n').map(l => l.trimEnd());
-    if (!lines.length || /^NOTE\b/i.test(lines[0])) continue;
+    if (!lines.length || /^(?:NOTE(?:[ \t]|$)|STYLE$|REGION$)/i.test(lines[0])) continue;
     let timeIdx = 0;
     if (!lines[0].includes('-->') && lines[1]?.includes('-->')) timeIdx = 1;
     const match = (lines[timeIdx] || '').match(/^([0-9:,.]+)\s*-->\s*([0-9:,.]+)/);
-    if (!match) continue;
+    if (!match) { malformed(); continue; }
     const start = parseTimestamp(match[1]);
     const end = parseTimestamp(match[2]);
     const text = lines.slice(timeIdx + 1).join('\n').trim();
-    if (start === null || end === null || !text) continue;
+    if (start === null || end === null || !text || (strict && /(?:^|\n)[\d:,.]+\s*-->/.test(text))) {
+      malformed();
+      continue;
+    }
     cues.push({ id: makeId('cue'), start, end, text });
   }
   return cues;
@@ -225,10 +242,16 @@ function validateCues(cues = []) {
   return issues;
 }
 
-function assertExportableCues(cues = []) {
+function assertExportableCues(cues = [], { checkText = true } = {}) {
   const errors = [];
   for (let i = 0; i < cues.length; i += 1) {
     const message = getCueTimestampError(cues[i], i);
+    if (!message && checkText) {
+      const text = String(cues[i].text || '').trim().replace(/\r\n?/g, '\n');
+      if (!text || /\n[ \t]*\n/.test(text)) {
+        throw httpError(400, `Cue ${i + 1}: enter text and remove empty lines before export.`);
+      }
+    }
     if (message) errors.push({ index: i, cueId: cues[i]?.id, type: 'invalid_timestamp', message });
   }
   if (errors.length) {
@@ -307,9 +330,12 @@ class CreatorStudioService {
   }
 
   async ensureTables() {
-    if (typeof this.db.ensureCreatorStudioTables === 'function') {
-      await this.db.ensureCreatorStudioTables();
-    }
+    // Share one initialization across simultaneous requests. Retry a failed migration.
+    this.tablesReady ??= this.db.ensureCreatorStudioTables?.().catch(error => {
+      this.tablesReady = null;
+      throw error;
+    });
+    await this.tablesReady;
   }
 
   async getCapabilities(setupRequired = true) {
@@ -380,7 +406,9 @@ class CreatorStudioService {
       return {
         productionId,
         latestRevision: revisions[0].revision,
-        approvedRevision: revisions.find(r => r.is_approved)?.revision || null,
+        approvedRevision: revisions.find(r => r.is_approved)?.revision ?? (revisions.length === 100
+          ? (await this.db.getRow('SELECT MAX(revision) AS rev FROM creator_script_revisions WHERE production_id = ? AND is_approved = 1', [productionId])).rev
+          : null),
         revisions: revisions.map(r => ({
           id: r.id,
           productionId: r.production_id,
@@ -429,7 +457,7 @@ class CreatorStudioService {
     const rawBody = typeof input.body === 'string' ? input.body : '';
     const body = rawBody.normalize('NFC');
     if (body.length > 500000) throw httpError(413, 'Script exceeds 500,000 character limit');
-    const title = String(input.title || '').normalize('NFC').slice(0, 300);
+    const title = String(input.title || '').normalize('NFC').slice(0, 300).replace(/[\uD800-\uDBFF]$/, '');
     const language = String(input.language || 'en').slice(0, 24);
     const direction = ['auto', 'ltr', 'rtl'].includes(input.direction) ? input.direction : 'auto';
     const paceWpm = Math.max(80, Math.min(260, Number(input.paceWpm) || 150));
@@ -438,15 +466,12 @@ class CreatorStudioService {
     const isApproved = input.isApproved === true && !isDraft;
 
     const latest = await this.db.getRow(
-      'SELECT revision, is_approved FROM creator_script_revisions WHERE production_id = ? ORDER BY revision DESC LIMIT 1',
+      'SELECT revision FROM creator_script_revisions WHERE production_id = ? ORDER BY revision DESC LIMIT 1',
       [productionId]
     );
     const currentRev = latest?.revision || 0;
     if (input.baseRevision !== undefined && input.baseRevision !== null && Number(input.baseRevision) !== currentRev) {
       throw httpError(409, `Script changed on the server (expected revision ${input.baseRevision}, found ${currentRev}). Reload or compare before saving.`, { currentRevision: currentRev });
-    }
-    if (latest?.is_approved && input.forkFromApproved !== true && isApproved === false && input.allowApprovedEdit !== true) {
-      // Never silently overwrite an approved script revision; saving always creates a new revision with is_draft=1.
     }
     const nextRev = currentRev + 1;
     const words = countWords(body);
@@ -455,12 +480,16 @@ class CreatorStudioService {
     const hash = sha256Buffer(Buffer.from(body, 'utf8'));
     const id = makeId('scr');
     const createdAt = new Date().toISOString();
-    await this.db.executeQuery(
+    const inserted = await this.db.executeQuery(
       `INSERT INTO creator_script_revisions
         (id, production_id, revision, title, body, language, direction, pace_wpm, word_count, char_count, est_duration_sec, content_sha256, is_approved, is_draft, author_note, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(production_id, revision) DO NOTHING`,
       [id, productionId, nextRev, title, body, language, direction, paceWpm, words, chars, estDurationSec, hash, isApproved ? 1 : 0, isDraft ? 1 : 0, authorNote, createdAt]
     );
+    if (inserted.changes !== 1) {
+      const row = await this.db.getRow('SELECT MAX(revision) AS revision FROM creator_script_revisions WHERE production_id = ?', [productionId]);
+      throw httpError(409, 'Script changed in another session. Compare before saving.', { currentRevision: row.revision });
+    }
     return {
       id, productionId, revision: nextRev, title, body, language, direction, paceWpm,
       wordCount: words, charCount: chars, estDurationSec, sha256: hash,
@@ -531,7 +560,7 @@ class CreatorStudioService {
     const limit = Number.isSafeInteger(requestedLimit) && requestedLimit > 0 ? Math.min(200, requestedLimit) : 60;
     const offset = Number.isSafeInteger(requestedOffset) && requestedOffset >= 0 ? requestedOffset : 0;
     const kind = query.kind && VALID_KINDS.has(query.kind) ? query.kind : null;
-    const search = String(query.search || '').trim().toLowerCase();
+    const search = String(query.search || '').trim().normalize('NFC').toLowerCase();
     const favOnly = query.favorite === '1' || query.favorite === 'true';
 
     const where = [];
@@ -539,9 +568,17 @@ class CreatorStudioService {
     if (kind) { where.push('kind = ?'); params.push(kind); }
     if (favOnly) { where.push('favorite = 1'); }
     if (search) {
-      const pattern = `%${search.replace(/[!%_]/g, '!$&')}%`;
-      where.push("(LOWER(name) LIKE ? ESCAPE '!' OR LOWER(original_name) LIKE ? ESCAPE '!' OR LOWER(tags_json) LIKE ? ESCAPE '!')");
-      params.push(pattern, pattern, pattern);
+      // SQLite LOWER is ASCII-only. Backfill older workspaces in bounded batches.
+      for (;;) {
+        const pending = await this.db.getAllRows('SELECT id, name, original_name, tags_json FROM creator_assets WHERE search_text IS NULL LIMIT 100');
+        if (!pending.length) break;
+        for (const row of pending) {
+          await this.db.executeQuery('UPDATE creator_assets SET search_text = ? WHERE id = ? AND search_text IS NULL',
+            [assetSearchText(row.name, row.original_name, row.tags_json), row.id]);
+        }
+      }
+      where.push('instr(search_text, ?) > 0');
+      params.push(search);
     }
     const whereSQL = where.length ? `WHERE ${where.join(' AND ')}` : '';
     const orderMap = {
@@ -600,38 +637,46 @@ class CreatorStudioService {
     if (buffer.length > maxBytes) throw httpError(413, `File exceeds ${Math.round(maxBytes / (1024 * 1024))} MB limit for ${kind}`);
     const detected = detectBinaryMime(buffer, meta.fileName);
     if (!detected) throw httpError(415, 'Unsupported or unrecognized file format (magic-byte check failed)');
+    const group = { thumbnail: 'image', character_reference: 'image', voiceover: 'audio' }[kind] || kind;
+    if (group !== detected.group) throw httpError(415, `Select a ${group} file for this asset type.`);
     const hash = sha256Buffer(buffer);
     const id = makeId('ast');
     const originalName = sanitizeFileName(meta.fileName || `asset${detected.ext}`);
     const relName = `${id}${detected.ext}`;
     const fullPath = this.safePath(relName);
-    await fsp.writeFile(fullPath, buffer);
-    let width = null, height = null, durationSec = null;
-    if (detected.group === 'image' || detected.group === 'video' || detected.group === 'audio') {
-      const probe = await this.probeMediaFile(fullPath);
-      width = probe.width;
-      height = probe.height;
-      durationSec = probe.durationSec;
+    try {
+      await fsp.writeFile(fullPath, buffer);
+      let width = null, height = null, durationSec = null;
+      if (detected.group === 'image' || detected.group === 'video' || detected.group === 'audio') {
+        const probe = await this.probeMediaFile(fullPath);
+        width = probe.width;
+        height = probe.height;
+        durationSec = probe.durationSec;
+      }
+      const existingDup = await this.db.getRow('SELECT id, name FROM creator_assets WHERE sha256 = ? LIMIT 1', [hash]);
+      const linked = meta.productionId ? [String(meta.productionId)] : [];
+      const now = new Date().toISOString();
+      const displayName = String(meta.name || originalName).slice(0, 160);
+      const rights = String(meta.rightsStatus || 'creator_supplied').slice(0, 60);
+      const provenance = String(meta.provenanceNote || '').slice(0, 500);
+      const tags = JSON.stringify(Array.isArray(meta.tags) ? meta.tags.slice(0, 20) : []);
+      await this.db.executeQuery(
+        `INSERT INTO creator_assets
+          (id, kind, name, original_name, mime_type, relative_path, size_bytes, width, height, duration_sec, sha256, favorite, rights_status, provenance_note, tags_json, linked_productions_json, approval_status, created_at, updated_at, search_text)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, 'pending', ?, ?, ?)`,
+        [id, kind, displayName, originalName, detected.mime, relName, buffer.length, width, height, durationSec, hash, rights, provenance, tags, JSON.stringify(linked), now, now, assetSearchText(displayName, originalName, tags)]
+      );
+      return {
+        id, kind, name: displayName, originalName, mimeType: detected.mime,
+        sizeBytes: buffer.length, width, height, durationSec, sha256: hash,
+        duplicateOf: existingDup ? { id: existingDup.id, name: existingDup.name } : null,
+        linkedProductions: linked, url: `/api/studio/assets/${encodeURIComponent(id)}/file`,
+        createdAt: now
+      };
+    } catch (error) {
+      await fsp.unlink(fullPath).catch(() => {});
+      throw error;
     }
-    const existingDup = await this.db.getRow('SELECT id, name FROM creator_assets WHERE sha256 = ? LIMIT 1', [hash]);
-    const linked = meta.productionId ? [String(meta.productionId)] : [];
-    const now = new Date().toISOString();
-    const displayName = String(meta.name || originalName).slice(0, 160);
-    const rights = String(meta.rightsStatus || 'creator_supplied').slice(0, 60);
-    const provenance = String(meta.provenanceNote || '').slice(0, 500);
-    await this.db.executeQuery(
-      `INSERT INTO creator_assets
-        (id, kind, name, original_name, mime_type, relative_path, size_bytes, width, height, duration_sec, sha256, favorite, rights_status, provenance_note, tags_json, linked_productions_json, approval_status, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, 'pending', ?, ?)`,
-      [id, kind, displayName, originalName, detected.mime, relName, buffer.length, width, height, durationSec, hash, rights, provenance, JSON.stringify(Array.isArray(meta.tags) ? meta.tags.slice(0, 20) : []), JSON.stringify(linked), now, now]
-    );
-    return {
-      id, kind, name: displayName, originalName, mimeType: detected.mime,
-      sizeBytes: buffer.length, width, height, durationSec, sha256: hash,
-      duplicateOf: existingDup ? { id: existingDup.id, name: existingDup.name } : null,
-      linkedProductions: linked, url: `/api/studio/assets/${encodeURIComponent(id)}/file`,
-      createdAt: now
-    };
   }
 
   async getAssetRow(assetId) {
@@ -650,24 +695,26 @@ class CreatorStudioService {
     const tags = Array.isArray(input.tags) ? JSON.stringify(input.tags.map(t => String(t).slice(0, 40)).slice(0, 20)) : row.tags_json;
     const now = new Date().toISOString();
     await this.db.executeQuery(
-      'UPDATE creator_assets SET name = ?, favorite = ?, rights_status = ?, provenance_note = ?, tags_json = ?, updated_at = ? WHERE id = ?',
-      [name, favorite, rights, provenance, tags, now, assetId]
+      'UPDATE creator_assets SET name = ?, favorite = ?, rights_status = ?, provenance_note = ?, tags_json = ?, search_text = ?, updated_at = ? WHERE id = ?',
+      [name, favorite, rights, provenance, tags, assetSearchText(name, row.original_name, tags), now, assetId]
     );
     return { id: assetId, name, favorite: Boolean(favorite), rightsStatus: rights, provenanceNote: provenance, tags: safeJsonParse(tags, []), updatedAt: now };
   }
 
   async reuseAssetInProject(assetId, productionId) {
-    const row = await this.getAssetRow(assetId);
+    await this.ensureTables();
     if (!productionId || typeof productionId !== 'string') throw httpError(400, 'Target production ID is required');
-    const linked = new Set(safeJsonParse(row.linked_productions_json, []));
-    linked.add(productionId);
-    const updated = Array.from(linked);
-    const now = new Date().toISOString();
+    await this.linkAsset(assetId, productionId);
+    const row = await this.getAssetRow(assetId);
+    return { id: assetId, linkedProductions: JSON.parse(row.linked_productions_json), updatedAt: row.updated_at };
+  }
+
+  async linkAsset(assetId, productionId) {
     await this.db.executeQuery(
-      'UPDATE creator_assets SET linked_productions_json = ?, updated_at = ? WHERE id = ?',
-      [JSON.stringify(updated), now, assetId]
+      `UPDATE creator_assets SET linked_productions_json = json_insert(linked_productions_json, '$[#]', ?), updated_at = ?
+       WHERE id = ? AND NOT EXISTS (SELECT 1 FROM json_each(linked_productions_json) WHERE value = ?)`,
+      [productionId, new Date().toISOString(), assetId, productionId]
     );
-    return { id: assetId, linkedProductions: updated, updatedAt: now };
   }
 
   async deleteAsset(assetId, options = {}) {
@@ -677,7 +724,11 @@ class CreatorStudioService {
       throw httpError(409, `Asset is linked to ${linked.length} active project(s) and cannot be deleted.`, { linkedProductions: linked });
     }
     const fullPath = this.safePath(row.relative_path);
-    await this.db.executeQuery('DELETE FROM creator_assets WHERE id = ?', [assetId]);
+    const deleted = await this.db.executeQuery(
+      'DELETE FROM creator_assets WHERE id = ? AND (? = 1 OR json_array_length(linked_productions_json) = 0)',
+      [assetId, Number(options.forceUnlink === true)]
+    );
+    if (!deleted.changes) throw httpError(409, 'Asset changed. Refresh before deleting.');
     if (fs.existsSync(fullPath)) await fsp.unlink(fullPath).catch(() => {});
     return { deleted: true, id: assetId };
   }
@@ -686,7 +737,7 @@ class CreatorStudioService {
     const row = await this.getAssetRow(assetId);
     const fullPath = this.safePath(row.relative_path);
     if (!fs.existsSync(fullPath)) throw httpError(404, 'Audio file is missing on disk');
-    const targetBins = Math.max(40, Math.min(480, Number(bins) || 200));
+    const targetBins = Math.max(40, Math.min(480, Math.trunc(Number(bins)) || 200));
     try {
       const { stdout } = await execFileAsync(getFFmpegPath(), [
         '-nostdin', '-v', 'error', '-i', fullPath,
@@ -694,11 +745,10 @@ class CreatorStudioService {
       ], { encoding: 'buffer', maxBuffer: 64 * 1024 * 1024, timeout: 25000 });
       const sampleCount = Math.floor(stdout.length / 2);
       if (sampleCount <= 0) return { peaks: [], durationSec: 0, source: 'empty' };
-      const step = Math.max(1, Math.floor(sampleCount / targetBins));
       const peaks = [];
       for (let i = 0; i < targetBins; i += 1) {
-        const start = i * step;
-        const end = Math.min(sampleCount, start + step);
+        const start = Math.floor(i * sampleCount / targetBins);
+        const end = Math.floor((i + 1) * sampleCount / targetBins);
         let max = 0;
         for (let s = start; s < end; s += 1) {
           const val = Math.abs(stdout.readInt16LE(s * 2)) / 32768;
@@ -745,16 +795,7 @@ class CreatorStudioService {
       if (layer?.type !== 'image' || !layer.assetId || typeof layer.assetId !== 'string') continue;
       if (seen.has(layer.assetId)) continue;
       seen.add(layer.assetId);
-      const row = await this.db.getRow('SELECT id, linked_productions_json FROM creator_assets WHERE id = ?', [layer.assetId]);
-      if (!row) continue;
-      const linked = new Set(safeJsonParse(row.linked_productions_json, []));
-      if (!linked.has(linkKey)) {
-        linked.add(linkKey);
-        await this.db.executeQuery(
-          'UPDATE creator_assets SET linked_productions_json = ?, updated_at = ? WHERE id = ?',
-          [JSON.stringify(Array.from(linked)), new Date().toISOString(), row.id]
-        );
-      }
+      await this.linkAsset(layer.assetId, linkKey);
     }
   }
 
@@ -900,7 +941,8 @@ class CreatorStudioService {
   async exportThumbnailImage(thumbId, buffer, format = 'png', options = {}) {
     await this.ensureTables();
     const exists = await this.db.getRow('SELECT id, production_id FROM creator_thumbnail_projects WHERE id = ?', [thumbId]);
-    if (exists && options.productionId !== undefined) {
+    if (!exists) throw httpError(404, 'Thumbnail design not found. Save the project before exporting.');
+    if (options.productionId !== undefined) {
       const reqOwner = options.productionId && options.productionId !== 'local_workspace' ? String(options.productionId) : null;
       const existingOwner = exists.production_id || null;
       if (existingOwner !== reqOwner) {
@@ -911,7 +953,7 @@ class CreatorStudioService {
       }
     }
     const ext = format === 'jpeg' || format === 'jpg' ? 'jpg' : 'png';
-    const ownerLink = exists ? (exists.production_id || 'local_workspace') : (options.productionId || null);
+    const ownerLink = exists.production_id || 'local_workspace';
     const uploaded = await this.uploadAsset(buffer, {
       kind: 'thumbnail',
       name: `thumbnail_${thumbId}.${ext}`,
@@ -919,9 +961,7 @@ class CreatorStudioService {
       productionId: ownerLink,
       rightsStatus: 'creator_created'
     });
-    if (exists) {
-      await this.db.executeQuery('UPDATE creator_thumbnail_projects SET exported_asset_id = ?, updated_at = ? WHERE id = ?', [uploaded.id, new Date().toISOString(), thumbId]);
-    }
+    await this.db.executeQuery('UPDATE creator_thumbnail_projects SET exported_asset_id = ?, updated_at = ? WHERE id = ?', [uploaded.id, new Date().toISOString(), thumbId]);
     return uploaded;
   }
 
@@ -945,9 +985,20 @@ class CreatorStudioService {
 
   async saveSubtitles(productionId, input = {}) {
     await this.ensureTables();
-    const cuesInput = typeof input.rawText === 'string' ? parseSubtitles(input.rawText) : (Array.isArray(input.cues) ? input.cues : []);
+    const importing = Object.hasOwn(input, 'rawText');
+    if (importing ? typeof input.rawText !== 'string' : !Array.isArray(input.cues)) {
+      throw httpError(400, 'Provide subtitle text or an explicit cues array.');
+    }
+    const cuesInput = importing ? parseSubtitles(input.rawText, { strict: true }) : input.cues;
+    if (importing && !cuesInput.length) throw httpError(400, 'No readable subtitle cues. The saved transcript was preserved.');
     if (cuesInput.length > 5000) throw httpError(413, 'Subtitles support at most 5,000 cues.');
-    assertExportableCues(cuesInput);
+    assertExportableCues(cuesInput, { checkText: false });
+    const ids = new Set();
+    for (const cue of cuesInput) {
+      if (!cue.id) continue;
+      if (typeof cue.id !== 'string' || ids.has(cue.id)) throw httpError(400, 'Cue IDs must be unique strings.');
+      ids.add(cue.id);
+    }
     const cues = cuesInput.map(c => ({
       id: c.id || makeId('cue'),
       start: parseNumericTime(c.start),
@@ -990,12 +1041,19 @@ class CreatorStudioService {
     return { productionId, language, revision: nextRev, cues, style, timingSource, issues: validateCues(cues), updatedAt: now };
   }
 
+  exportFileStatus(row) {
+    try {
+      const stat = fs.statSync(this.safePath(row.relative_path, this.exportsDir));
+      return stat.isFile() && stat.size > 0 && stat.size === row.size_bytes ? 'available' : 'damaged';
+    } catch { return 'missing'; }
+  }
+
   async listExports(limit = 50) {
     await this.ensureTables();
-    const rows = await this.db.getAllRows('SELECT * FROM creator_exports ORDER BY created_at DESC LIMIT ?', [Math.max(1, Math.min(200, Number(limit) || 50))]);
+    const rows = await this.db.getAllRows('SELECT * FROM creator_exports ORDER BY created_at DESC LIMIT ?', [Math.max(1, Math.min(200, Math.trunc(Number(limit)) || 50))]);
     return rows.map(r => {
-      let available = false;
-      try { available = fs.existsSync(this.safePath(r.relative_path, this.exportsDir)); } catch { available = false; }
+      const status = this.exportFileStatus(r);
+      const available = status === 'available';
       return {
         id: r.id,
         productionId: r.production_id,
@@ -1007,8 +1065,8 @@ class CreatorStudioService {
         height: r.height,
         durationSec: r.duration_sec,
         sha256: r.sha256,
-        status: available ? r.status : 'missing',
-        verification: safeJsonParse(r.verification_json, {}),
+        status: available ? r.status : status,
+        verification: available ? safeJsonParse(r.verification_json, {}) : { verified: false, reason: status },
         errorMessage: r.error_message,
         downloadUrl: available ? `/api/studio/exports/${encodeURIComponent(r.id)}/download` : null,
         createdAt: r.created_at
@@ -1168,7 +1226,7 @@ class CreatorStudioService {
 
   async getDraft(scope) {
     await this.ensureTables();
-    const row = await this.db.getRow('SELECT * FROM creator_autosave_drafts WHERE scope = ?', [String(scope || '').slice(0, 120)]);
+    const row = await this.db.getRow('SELECT * FROM creator_autosave_drafts WHERE scope = ?', [draftScope(scope)]);
     if (!row) return null;
     return {
       scope: row.scope,
@@ -1182,8 +1240,7 @@ class CreatorStudioService {
 
   async saveDraft(scope, input = {}) {
     await this.ensureTables();
-    const safeScope = String(scope || '').slice(0, 120);
-    if (!safeScope) throw httpError(400, 'Draft scope is required');
+    const safeScope = draftScope(scope);
     const payloadJson = JSON.stringify(input.payload || {});
     if (payloadJson.length > 600000) throw httpError(413, 'Draft exceeds 600 KB limit');
     const existing = await this.db.getRow('SELECT revision FROM creator_autosave_drafts WHERE scope = ?', [safeScope]);
@@ -1193,16 +1250,16 @@ class CreatorStudioService {
     }
     const nextRev = currentRev + 1;
     const now = new Date().toISOString();
-    if (existing) {
-      await this.db.executeQuery(
-        'UPDATE creator_autosave_drafts SET production_id = ?, revision = ?, base_revision = ?, payload_json = ?, updated_at = ? WHERE scope = ?',
-        [input.productionId || null, nextRev, input.baseRevision ?? null, payloadJson, now, safeScope]
-      );
-    } else {
-      await this.db.executeQuery(
-        'INSERT INTO creator_autosave_drafts (scope, production_id, revision, base_revision, payload_json, updated_at) VALUES (?, ?, ?, ?, ?, ?)',
-        [safeScope, input.productionId || null, nextRev, input.baseRevision ?? null, payloadJson, now]
-      );
+    const saved = existing
+      ? await this.db.executeQuery(
+        'UPDATE creator_autosave_drafts SET production_id = ?, revision = ?, base_revision = ?, payload_json = ?, updated_at = ? WHERE scope = ? AND revision = ?',
+        [input.productionId || null, nextRev, input.baseRevision ?? null, payloadJson, now, safeScope, currentRev])
+      : await this.db.executeQuery(
+        'INSERT INTO creator_autosave_drafts (scope, production_id, revision, base_revision, payload_json, updated_at) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(scope) DO NOTHING',
+        [safeScope, input.productionId || null, nextRev, input.baseRevision ?? null, payloadJson, now]);
+    if (!saved.changes) {
+      const latest = await this.getDraft(safeScope);
+      throw httpError(409, 'A newer draft exists in another tab or session.', { currentRevision: latest?.revision || 0 });
     }
     // Prune oldest drafts beyond 100 entries for bounded retention
     await this.db.executeQuery(
@@ -1213,7 +1270,7 @@ class CreatorStudioService {
 
   async deleteDraft(scope) {
     await this.ensureTables();
-    await this.db.executeQuery('DELETE FROM creator_autosave_drafts WHERE scope = ?', [String(scope || '').slice(0, 120)]);
+    await this.db.executeQuery('DELETE FROM creator_autosave_drafts WHERE scope = ?', [draftScope(scope)]);
     return { deleted: true };
   }
 }
