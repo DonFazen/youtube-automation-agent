@@ -134,7 +134,17 @@ async function checkLiveSubtitleStyle(page) {
   assert.equal(await preview.evaluate(el => el.style.color), 'rgb(255, 0, 0)');
   await page.fill('#sub-style-bg', '#123456');
   assert.equal(await preview.evaluate(el => el.style.backgroundColor), 'rgba(18, 52, 86, 0.8)');
-  await page.fill('#sub-style-size', '36');
+  const size = page.locator('#sub-style-size');
+  for (const [typed, applied] of [['100', '72'], ['9', '12'], ['12', '12'], ['72', '72'], ['', '28']]) {
+    await size.fill(typed);
+    assert.equal(await preview.evaluate(el => el.style.fontSize), applied + 'px');
+    await size.press('Tab');
+    assert.equal(await size.inputValue(), applied);
+  }
+  await size.fill('');
+  await size.press('3');
+  assert.equal(await size.inputValue(), '3', 'allow a second digit before clamping');
+  await size.press('6');
   assert.equal(await preview.evaluate(el => el.style.fontSize), '36px');
   assert.ok(await audio.evaluate(el => el === document.querySelector('#studio-audio-el') && !el.paused));
 
@@ -967,6 +977,7 @@ async function checkSubtitleUnsavedProjectSwitch(page) {
     assert.equal(await select.inputValue(), 'local_workspace');
     assert.equal(await cueText.inputValue(), 'Unsaved');
 
+    await page.fill('#sub-style-size', '100');
     // A successful save clears protection and allows switching without confirmation.
     const saveReq = page.waitForResponse(r => r.url().endsWith('/projects/local_workspace/subtitles') && r.request().method() === 'PUT');
     await page.click('#sub-save-btn');
@@ -978,8 +989,9 @@ async function checkSubtitleUnsavedProjectSwitch(page) {
     assert.equal(dialogs.length, 2);
     assert.equal(await select.inputValue(), 'sub_proj_b');
 
-    // Returning to local_workspace keeps saved text and timing.
+    // Returning to local_workspace keeps saved text, timing and applied size.
     await switchTo('local_workspace', 1);
+    assert.equal(await page.inputValue('#sub-style-size'), '72');
     assert.equal(dialogs.length, 2);
     assert.equal(await cueText.inputValue(), 'Unsaved');
     assert.equal(await cueStart.inputValue(), '00:00:01.250');
