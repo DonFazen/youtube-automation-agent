@@ -900,7 +900,9 @@ function renderOperator(strategy, runs, system) {
   $('#operator-strategy-status').textContent = label(strategyStatus);
   const run = runs[0];
   const active = run && ['queued', 'running', 'cancelling'].includes(run.status);
-  const recoverable = run && ['failed', 'interrupted', 'completed_with_issues'].includes(run.status);
+  const failedVideos = Number(run?.summary?.failed) || 0;
+  const recoverable = run && (['failed', 'interrupted', 'completed_with_issues'].includes(run.status) ||
+    (run.status === 'waiting_review' && failedVideos > 0));
   $('#activate-operator-button').disabled = Boolean(system.setupRequired || active || system.readiness?.status === 'failed');
   $('#activate-operator-button').title = system.readiness?.status === 'failed' ? 'Resolve the production readiness failures first' : '';
   $('#activate-operator-button').textContent = strategy?.status === 'active' ? 'Run strategy now' : 'Activate & run now';
@@ -926,6 +928,7 @@ function renderOperator(strategy, runs, system) {
     <div class="run-summary-row"><span>Research</span><strong>${escapeHTML(sources)}</strong></div>
     <div class="run-summary-row"><span>Produced</span><strong>${escapeHTML(run.summary?.generated || 0)} / ${escapeHTML(run.summary?.planned || run.plan?.length || 0)}</strong></div>
     <div class="run-summary-row"><span>Needs review</span><strong>${escapeHTML(run.summary?.needsReview || 0)}</strong></div>
+    ${failedVideos ? `<div class="run-summary-row"><span>Failed</span><strong>${failedVideos}</strong></div>` : ''}
     ${run.error ? `<p class="callout">${escapeHTML(run.error)}</p>` : ''}
   </div>`;
   const plan = Array.isArray(run.plan) ? run.plan : [];

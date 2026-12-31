@@ -1,5 +1,11 @@
 const { Logger } = require('./logger');
 
+// A run that waits for review can still have failed videos to retry.
+function canResume(run) {
+  return ['failed', 'interrupted', 'completed_with_issues'].includes(run.status) ||
+    (run.status === 'waiting_review' && run.generatedJobs.some(job => job.status !== 'completed'));
+}
+
 class AutonomousChannelOperator {
   constructor(db, options = {}) {
     this.db = db;
@@ -40,8 +46,8 @@ class AutonomousChannelOperator {
       error.status = 404;
       throw error;
     }
-    if (!['failed', 'interrupted', 'completed_with_issues'].includes(run.status)) {
-      const error = new Error('Only failed or interrupted operator runs can be resumed');
+    if (!canResume(run)) {
+      const error = new Error('Only operator runs that failed, were interrupted or have failed videos can be resumed');
       error.status = 409;
       throw error;
     }
