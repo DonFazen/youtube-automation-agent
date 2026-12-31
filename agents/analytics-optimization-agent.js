@@ -673,7 +673,7 @@ class AnalyticsOptimizationAgent {
     if (tags.length >= 5) score += 10;
     
     // Tag-title relevance
-    const titleWords = title.toLowerCase().split(' ');
+    const titleWords = title.toLowerCase().match(/\S+/g) || [];
     const relevantTags = tags.filter(tag => 
       titleWords.some(word => tag.toLowerCase().includes(word))
     );
