@@ -394,3 +394,37 @@ test('narration output pipes directly into the caption draft', () => {
     assert.equal(result.stdout.length, 0);
   }
 });
+
+test('Generation recovery uses two attempts for invalid limits and respects valid counts', async t => {
+  const { GenerationRecoveryService } = require('../../utils/generation-recovery-service');
+  const db = {
+    getGenerationCheckpoint: async () => null,
+    saveGenerationCheckpoint: async () => {}
+  };
+  const previous = process.env.GENERATION_STAGE_MAX_ATTEMPTS;
+  t.after(() => {
+    if (previous === undefined) delete process.env.GENERATION_STAGE_MAX_ATTEMPTS;
+    else process.env.GENERATION_STAGE_MAX_ATTEMPTS = previous;
+  });
+
+  async function check(maxAttempts, expected) {
+    const service = new GenerationRecoveryService(db, { maxAttempts, baseDelayMs: 0 });
+    const failure = Object.assign(new Error('temporary failure'), { status: 503 });
+    let calls = 0;
+    await assert.rejects(service.run('job', 'strategy', 0, async () => {
+      calls++;
+      if (calls > expected) throw new Error('unexpected extra attempt');
+      throw failure;
+    }), error => error === failure);
+    assert.equal(calls, expected);
+  }
+
+  process.env.GENERATION_STAGE_MAX_ATTEMPTS = '3';
+  for (const invalid of ['invalid', 1.5, 0, -1, Infinity, true, Number.MAX_SAFE_INTEGER + 1]) {
+    await check(invalid, 2);
+  }
+  await check(1, 1);
+  await check(undefined, 3);
+  process.env.GENERATION_STAGE_MAX_ATTEMPTS = 'invalid';
+  await check(undefined, 2);
+});
