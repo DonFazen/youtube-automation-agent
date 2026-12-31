@@ -162,6 +162,8 @@ class ManualProductionService {
     if(kind==='split'){
       if(first.revision!==input.expectedRevision||first.asset||first.isPause)fail('Split is supported only on the current unillustrated spoken shot; existing artwork is preserved.');
       const offset=Number(input.offset);if(!Number.isInteger(offset)||offset<1||offset>=first.spokenText.length)fail('Choose a valid spoken-text split offset',400);
+      const graphemes = new Intl.Segmenter(undefined, { granularity: 'grapheme' }).segment(first.spokenText);
+      if (graphemes.containing(offset).index !== offset) fail('Split between complete characters.', 400);
       const fraction=offset/first.spokenText.length,cut=first.narrationStart+first.duration*fraction;
       const second={...first,id:`shot_${crypto.randomUUID()}`,spokenText:first.spokenText.slice(offset),sourceStart:first.sourceStart+offset,narrationStart:cut,duration:first.narrationEnd-cut,position:all.length,timingConfidence:'estimated',approval:{status:'pending'},prompt:`${first.prompt} Separate moment: ${first.spokenText.slice(offset)}`};
       first={...first,spokenText:first.spokenText.slice(0,offset),sourceEnd:first.sourceStart+offset,narrationEnd:cut,duration:cut-first.narrationStart,timingConfidence:'estimated',approval:{status:'pending'}};
