@@ -2,7 +2,7 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { buildShotPlan } = require('../../utils/narration-shot-planner');
+const { buildShotPlan, reconcileShotTiming } = require('../../utils/narration-shot-planner');
 
 function assertInvalidScene(scenes, pattern) {
   assert.throws(
@@ -72,4 +72,36 @@ test('buildShotPlan keeps distinct parent scene IDs with identical narration in 
       { parentSceneId: 'scene_2', parentPosition: 1, spokenText: 'The train pulls away.' }
     ]
   );
+});
+
+test('reconcileShotTiming rejects blank or non-text alignment method identifiers and keeps creator review for valid methods', () => {
+  const existingShots = [{ id: 'shot_1', spokenText: 'Hello.', duration: 5 }];
+  const segments = [{ text: 'Hello.', start: 0, end: 5 }];
+
+  for (const method of ['', '   ', '\t\n', {}, [], 42, true, null, undefined]) {
+    assert.throws(
+      () =>
+        reconcileShotTiming(existingShots, {
+          duration: 5,
+          alignment: { verified: true, method, segments }
+        }),
+      (error) => {
+        assert.equal(error.code, 'INVALID_NARRATION_TIMING');
+        assert.equal(error.status, 400);
+        assert.match(error.message, /verified alignment/i);
+        return true;
+      }
+    );
+  }
+
+  const reconciled = reconcileShotTiming(existingShots, {
+    duration: 5,
+    alignment: { verified: true, method: 'manual_review_v1', segments }
+  });
+  assert.equal(reconciled.timingBasis, 'verified_alignment');
+  assert.equal(reconciled.requiresCreatorReview, true);
+  assert.equal(reconciled.preservedShotIds, true);
+  assert.equal(reconciled.preservedArtwork, true);
+  assert.equal(reconciled.shots[0].id, 'shot_1');
+  assert.equal(reconciled.shots[0].timingReviewRequired, true);
 });

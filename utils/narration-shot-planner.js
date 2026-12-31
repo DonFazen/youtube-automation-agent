@@ -4,6 +4,7 @@ const crypto = require('node:crypto');
 const normalized = value => String(value ?? '').replace(/\s+/gu, ' ').trim();
 const finite = value => typeof value === 'number' && Number.isFinite(value);
 const round = value => Number(value.toFixed(6));
+const hasVerifiedAlignment = alignment => alignment.verified === true && typeof alignment.method === 'string' && alignment.method.trim().length > 0;
 function failure(message) { throw Object.assign(new Error(message), {status:400,code:'INVALID_NARRATION_TIMING'}); }
 function normalizedMap(value) {
   const text=String(value ?? ''),map=[],characters=[];
@@ -135,7 +136,7 @@ function buildShotPlan(scenes,options={}) {
   let alignment=null;
   if(supplied) {
     if(!measured)failure('Measure the actual narration audio duration before supplying verified alignment.');
-    if(supplied.verified!==true||typeof supplied.method!=='string'||!supplied.method.trim())failure('Alignment needs an identified verified method and explicit creator confirmation.');
+    if(!hasVerifiedAlignment(supplied))failure('Alignment needs an identified verified method and explicit creator confirmation.');
     alignment=validateAlignment(narrationText,supplied.segments,duration);
   }
   let timingBasis=alignment?'verified_alignment':measured?'measured_audio_estimated_alignment':'estimated_text';
@@ -200,7 +201,7 @@ function reconcileShotTiming(existingShots,options={}) {
   if(!finite(duration)||duration<=0)failure('Measure the replacement narration duration before reconciling.');
   let alignment=null;
   if(options.alignment) {
-    if(options.alignment.verified!==true||!options.alignment.method)failure('Reconciliation requires explicitly verified alignment.');
+    if(!hasVerifiedAlignment(options.alignment))failure('Reconciliation requires explicitly verified alignment.');
     alignment=validateAlignment(text,options.alignment.segments,duration);
   }
   if(existingShots.some(shot=>!finite(Number(shot.duration))||Number(shot.duration)<=0))failure('Every existing shot needs a finite positive duration before reconciliation.');
