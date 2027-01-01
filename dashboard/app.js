@@ -1052,7 +1052,16 @@ function switchView(view, updateHash = true) {
   $$('.nav-item').forEach(item => {
     const active = item.dataset.view === view;
     item.classList.toggle('active', active);
-    if (active) item.setAttribute('aria-current', 'page');
+    if (active) {
+      item.setAttribute('aria-current', 'page');
+      const rail=item.closest('.sidebar');
+      if(rail && rail.scrollWidth>rail.clientWidth) {
+        const bounds=rail.getBoundingClientRect(), button=item.getBoundingClientRect();
+        if(button.left<bounds.left || button.right>bounds.right) {
+          rail.scrollLeft+=button.left-bounds.left-(bounds.width-button.width)/2;
+        }
+      }
+    }
     else item.removeAttribute('aria-current');
   });
   $$('.view').forEach(item => item.classList.toggle('active', item.id === `${view}-view`));

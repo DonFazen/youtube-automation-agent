@@ -358,6 +358,13 @@
     $$('[data-studio-tab]').forEach(btn => {
       const active = btn.dataset.studioTab === tab;
       btn.classList.toggle('active', active);
+      if (active && btn.parentElement.scrollWidth > btn.parentElement.clientWidth) {
+        const rail = btn.parentElement;
+        const target = btn.getBoundingClientRect(), bounds = rail.getBoundingClientRect();
+        if (target.right > bounds.right || target.left < bounds.left) {
+          rail.scrollLeft += target.left - bounds.left - (bounds.width - target.width) / 2;
+        }
+      }
       btn.tabIndex = active ? 0 : -1;
       btn.setAttribute('aria-selected', active ? 'true' : 'false');
     });
@@ -554,7 +561,8 @@
             <label class="button ghost small studio-file-btn">Import TXT<input type="file" id="scr-import-file" accept=".txt,.md,text/plain" hidden></label>
             <button type="button" class="button ghost small" id="scr-download">Download TXT</button>
             <span class="studio-spacer"></span>
-            <div class="studio-search-replace">
+            <button type="button" class="button secondary small" id="scr-find-toggle" aria-controls="scr-find-tools" aria-expanded="false">Find &amp; replace</button>
+            <div class="studio-search-replace" id="scr-find-tools">
               <input id="scr-find" type="search" placeholder="Find…" aria-label="Find text">
               <input id="scr-replace" type="text" placeholder="Replace…" aria-label="Replace text">
               <button type="button" class="button secondary small" id="scr-replace-btn">Replace all</button>
@@ -754,6 +762,19 @@
       showToast(`Replaced ${parts.length - 1} occurrence(s).`);
     });
     const fullscreen = $('#scr-fullscreen-btn');
+    const findToggle = panel.querySelector('#scr-find-toggle');
+    findToggle.addEventListener('click', () => {
+      const open = findToggle.getAttribute('aria-expanded') !== 'true';
+      findToggle.setAttribute('aria-expanded', String(open));
+      if (open) panel.querySelector('#scr-find').focus();
+    });
+    panel.querySelector('#scr-find-tools').addEventListener('keydown', event => {
+      if (event.key !== 'Escape' || !findToggle.getClientRects().length) return;
+      event.preventDefault();
+      event.stopPropagation();
+      findToggle.setAttribute('aria-expanded','false');
+      findToggle.focus();
+    });
     const main = panel.querySelector('.studio-script-main');
     const setFullscreen = expanded => {
       main.classList.toggle('is-fullscreen', expanded);

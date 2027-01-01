@@ -53,11 +53,32 @@ async function main() {
         for (const view of views) {
           await page.locator(`.nav-item[data-view="${view}"]`).evaluate(item => item.click());
           await page.locator(`#${view}-view.active`).waitFor();
+          const navVisible=await page.locator('.nav-item.active').evaluate(item=>{
+            const rect=item.getBoundingClientRect();
+            return rect.left>=-1 && rect.right<=window.innerWidth+1;
+          });
+          assert.ok(navVisible,'Active navigation item outside viewport at '+width+'px '+view);
           if (view === 'studio') {
             for (const tab of tabs) {
               await page.locator(`[data-studio-tab="${tab}"]`).evaluate(item => item.click());
               await page.locator(`#studio-panel-${tab}.active`).waitFor();
-              if (tab === 'script') await page.locator('#scr-body').waitFor();
+              if (tab === 'script') {
+                await page.locator('#scr-body').waitFor();
+                const find = page.locator('#scr-find');
+                if (width <= 600) {
+                  assert.ok(await find.isHidden());
+                  await page.locator('#scr-find-toggle').click();
+                  assert.ok(await find.isVisible());
+                  await find.press('Escape');
+                  assert.ok(await find.isHidden());
+                  assert.equal(await page.evaluate(()=>document.activeElement.id),'scr-find-toggle');
+                } else assert.ok(await find.isVisible());
+              }
+              const visible=await page.locator('.studio-tab.active').evaluate(tab=>{
+                const bounds=tab.getBoundingClientRect();
+                return bounds.left>=-1 && bounds.right<=window.innerWidth+1;
+              });
+              assert.ok(visible, 'Current tab outside viewport at '+width+'px '+tab);
               await inspect('studio-' + tab);
             }
           } else await inspect(view);

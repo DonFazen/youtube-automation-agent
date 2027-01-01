@@ -2743,3 +2743,13 @@ button.primary:disabled {
 @media (prefers-reduced-motion: reduce) {
   .app-shell { transition: none; }
 }
+
+#scr-find-toggle { display: none; }
+@media (max-width: 600px) {
+  .studio-subnav { display: flex; overflow-x: auto; flex-wrap: nowrap; scrollbar-width: thin; scroll-padding-inline: 6px; }
+  .studio-subnav .studio-tab { flex: none; white-space: nowrap; padding-inline: 12px; }
+  #scr-find-toggle { display: inline-flex; }
+  #scr-find-toggle[aria-expanded="false"] + #scr-find-tools { display: none; }
+  .studio-script-main .studio-toolbar.compact { gap: 4px; }
+  .studio-script-main .studio-toolbar.compact .button { padding-inline: 8px; }
+}

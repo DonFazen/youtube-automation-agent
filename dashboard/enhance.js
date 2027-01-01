@@ -232,10 +232,10 @@
         if (typeof window.openContent === 'function') window.openContent(pendingReviews[0].id);
       };
     } else if (state?.system?.setupRequired) {
-      titleEl.textContent = 'Setup Mode active — ready for manual planning';
-      detailEl.textContent = 'No paid credentials required to explore storyboards, Visual Studio, and local settings.';
-      ctaEl.textContent = 'Open onboarding guide';
-      nextActionFn = () => openOnboardingDialog();
+      titleEl.textContent = 'Start with your script';
+      detailEl.textContent = 'Write or import a script, plan scenes and draft captions locally.';
+      ctaEl.textContent = 'Open creator tools';
+      nextView = 'studio';
     } else if (scheduled.length) {
       titleEl.textContent = `${scheduled.length} upcoming release${scheduled.length === 1 ? '' : 's'} scheduled`;
       detailEl.textContent = 'Everything awaiting review is clear. Check the publishing calendar or plan the next story.';
