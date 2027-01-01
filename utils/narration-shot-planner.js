@@ -46,7 +46,7 @@ function trimRange(text,start,end) {
 function visualUnits(text) {
   const boundaries=new Set([0,text.length]);
   // Sentence endings, paragraph changes and clause changes remain reviewable editorial boundaries.
-  for(const match of text.matchAll(/[.!?;؟۔؛।॥]+(?:["'’”»)]*)(?=\s|$)|。+["'’”)」』]*|\n+/gu)) {
+  for(const match of text.matchAll(/[.!?;؟۔؛।॥]+(?:["'’”»)]*)(?=\s|$)|[。！？][。！？!?"'’”)）」』]*|\n+/gu)) {
     // Keep a title with the following name, but still respect paragraph breaks.
     if(match[0]==='.' && /\b(?:Dr|Mr|Mrs|Ms|Prof|Sr|Jr)$/iu.test(text.slice(Math.max(0,match.index-6),match.index))
       && /^[ \t]+\p{L}/u.test(text.slice(match.index+1))) continue;
