@@ -661,6 +661,7 @@ class Database {
       await this.executeQuery(tableQuery);
     }
 
+    await this.ensureColumns('engagement_insights', { backfill_token: 'TEXT' });
     await this.ensureColumns('keyword_performance', { best_views: 'REAL' });
     await this.ensureColumns('production_scenes', {
       narration_provider: 'TEXT',
@@ -836,7 +837,7 @@ class Database {
   }
 
   async ensureColumns(tableName, columns) {
-    const allowedTables = new Set(['production_scenes', 'channel_strategies', 'discoverability_audits', 'channel_profiles', 'content_ideas', 'creator_assets', 'keyword_performance']);
+    const allowedTables = new Set(['production_scenes', 'channel_strategies', 'discoverability_audits', 'channel_profiles', 'content_ideas', 'creator_assets', 'keyword_performance', 'engagement_insights']);
     if (!allowedTables.has(tableName)) throw new Error(`Unsupported migration table: ${tableName}`);
     const existing = new Set((await this.getAllRows(`PRAGMA table_info(${tableName})`)).map(column => column.name));
     for (const [columnName, definition] of Object.entries(columns)) {
@@ -2592,6 +2593,10 @@ class Database {
       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(comment_id) DO UPDATE SET
         text = excluded.text,
+        author_name = COALESCE(excluded.author_name, audience_comments.author_name),
+        author_channel_id = COALESCE(excluded.author_channel_id, audience_comments.author_channel_id),
+        is_channel_owner = CASE WHEN ? THEN excluded.is_channel_owner
+          ELSE MAX(audience_comments.is_channel_owner, excluded.is_channel_owner) END,
         like_count = excluded.like_count,
         reply_count = excluded.reply_count,
         updated_at_youtube = excluded.updated_at_youtube,
@@ -2608,10 +2613,19 @@ class Database {
         Number(comment.likeCount || 0),
         Number(comment.replyCount || 0),
         comment.publishedAt || null,
-        comment.updatedAtYouTube || null
+        comment.updatedAtYouTube || null, Number(Boolean(comment.ownerVerified))
       ]
     );
     return this.getAudienceComment(comment.commentId);
+  }
+
+  async refreshAudienceOwnership(videoId, channelId) {
+    if (!channelId) return;
+    await this.executeQuery(
+      `UPDATE audience_comments SET is_channel_owner = (author_channel_id = ?)
+       WHERE video_id = ? AND author_channel_id IS NOT NULL AND is_channel_owner != (author_channel_id = ?)`,
+      [channelId, videoId, channelId]
+    );
   }
 
   async getAudienceComment(commentId) {
@@ -2622,6 +2636,7 @@ class Database {
   async listAudienceComments(options = {}) {
     const conditions = ['video_id = ?'];
     const params = [options.videoId];
+    if (options.viewersOnly) conditions.push('is_channel_owner = 0');
     if (options.topLevelOnly) conditions.push('parent_comment_id IS NULL');
     if (options.analysisState) {
       conditions.push('analysis_state = ?');
@@ -2692,8 +2707,8 @@ class Database {
       `INSERT INTO engagement_insights (
         id, video_id, production_id, title, comment_count, analyzed_count,
         sentiment, themes, attention_flags, analysis_method, analyzed_at,
-        last_synced_at, newest_comment_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        last_synced_at, newest_comment_at, backfill_token
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(video_id) DO UPDATE SET
         production_id = excluded.production_id,
         title = excluded.title,
@@ -2706,6 +2721,7 @@ class Database {
         analyzed_at = excluded.analyzed_at,
         last_synced_at = excluded.last_synced_at,
         newest_comment_at = excluded.newest_comment_at,
+        backfill_token = excluded.backfill_token,
         updated_at = CURRENT_TIMESTAMP`,
       [
         id,
@@ -2720,7 +2736,7 @@ class Database {
         merged.analysisMethod || 'ai',
         merged.analyzedAt || null,
         merged.lastSyncedAt || null,
-        merged.newestCommentAt || null
+        merged.newestCommentAt || null, merged.backfillToken || null
       ]
     );
     return this.getEngagementInsight(insight.videoId);
@@ -2754,8 +2770,26 @@ class Database {
       analysisMethod: row.analysis_method,
       analyzedAt: row.analyzed_at,
       lastSyncedAt: row.last_synced_at,
-      newestCommentAt: row.newest_comment_at
+      newestCommentAt: row.newest_comment_at,
+      backfillToken: row.backfill_token
     };
+  }
+
+  async engagementTotals() {
+    return this.getRow(`SELECT
+      (SELECT COUNT(*) FROM engagement_insights) AS videosTracked,
+      (SELECT COALESCE(SUM(json_array_length(attention_flags)),0) FROM engagement_insights) AS needsAttentionCount,
+      (SELECT COUNT(*) FROM reply_drafts WHERE status='proposed') AS pendingDrafts,
+      (SELECT COUNT(*) FROM learning_recommendations WHERE status='pending' AND category='audience_demand') AS pendingAudienceIdeas`);
+  }
+
+  async claimReply(id, since, cap) {
+    const result = await this.executeQuery(
+      `UPDATE reply_drafts SET status = 'posting', updated_at = CURRENT_TIMESTAMP
+       WHERE id = ? AND status IN ('proposed', 'failed') AND posted_comment_id IS NULL
+         AND (SELECT COUNT(*) FROM reply_drafts WHERE status IN ('posting','reconciliation_required')
+              OR (status='posted' AND posted_at >= ?)) < ?`, [id, since, cap]);
+    return result.changes === 1;
   }
 
   async saveReplyDraft(draft) {
@@ -2766,6 +2800,7 @@ class Database {
       throw error;
     }
     const id = existing?.id || this.generateId('reply');
+    if (existing && draft.preserveEdits) return this.getReplyDraft(id);
     await this.executeQuery(
       `INSERT INTO reply_drafts (id, comment_id, video_id, draft_text, rationale)
        VALUES (?, ?, ?, ?, ?)
@@ -2777,8 +2812,9 @@ class Database {
          posted_comment_id = NULL,
          posted_at = NULL,
          failure_reason = NULL,
-         updated_at = CURRENT_TIMESTAMP`,
-      [id, draft.commentId, draft.videoId, draft.draftText, draft.rationale || null]
+         updated_at = CURRENT_TIMESTAMP
+       WHERE ? = 0 AND reply_drafts.status IN ('proposed','failed','discarded')`,
+      [id, draft.commentId, draft.videoId, draft.draftText, draft.rationale || null, Number(Boolean(draft.preserveEdits))]
     );
     return this.getReplyDraft(id);
   }

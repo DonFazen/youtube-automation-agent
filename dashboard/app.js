@@ -754,12 +754,24 @@ function renderEngagement(engagement = {}) {
   renderAudienceIdeas();
 }
 
+const unsavedReplies = new Map();
+$('#engagement-drafts').addEventListener('input', event => {
+  if (event.target.matches('[data-reply-text]')) {
+    unsavedReplies.set(event.target.closest('[data-reply-card]').dataset.replyCard, event.target.value);
+  }
+});
+
 function renderEngagementDetail() {
   const detail = ui.engagementDetail;
-  if (!detail || detail.insight?.videoId !== ui.engagementVideoId) {
-    loadEngagementDetail(ui.engagementVideoId);
+  if (!detail || detail.videoId !== ui.engagementVideoId || !detail.insight) {
+    $('#engagement-draft-button').disabled = true;
+    const message = detail?.videoId === ui.engagementVideoId ? 'No analysis available. Sync this video to retry.' : 'Loading comments…';
+    $('#engagement-meta').textContent = message;
+    for (const id of ['themes','drafts','attention']) $('#engagement-' + id).replaceChildren();
+    if (detail?.videoId !== ui.engagementVideoId) loadEngagementDetail(ui.engagementVideoId);
     return;
   }
+  $('#engagement-draft-button').disabled = detail.insight.analysisMethod !== 'ai' || !detail.insight.analyzedAt;
   const insight = detail.insight || {};
   const sentiment = insight.sentiment || {};
   const fallback = insight.analysisMethod === 'fallback';
@@ -785,15 +797,18 @@ function renderEngagementDetail() {
   // The 8s poll must not wipe a reply the operator is actively editing.
   const draftsHTML = drafts.length ? drafts.map(draft => {
     const comment = commentsById.get(draft.commentId) || {};
-    const locked = draft.status === 'posted';
+    const locked = ['posted','posting','reconciliation_required'].includes(draft.status);
+    const eligible = comment.commentId && !comment.repliedByAgent && !comment.isChannelOwner && !comment.parentCommentId &&
+      !(comment.flags || []).some(flag => ['spam','toxic','scam'].includes(flag));
+    const reply = (!locked ? unsavedReplies.get(draft.id) : null) ?? draft.editedText ?? draft.draftText;
     return `
     <article class="comment-card" data-reply-card="${escapeHTML(draft.id)}">
       <div class="learning-card-heading"><strong>${escapeHTML(comment.authorName || 'Viewer')}</strong>${statusChip(draft.status)}</div>
       <p class="comment-original">${escapeHTML(comment.text || '')}</p>
-      <label><span>Reply</span><textarea data-reply-text maxlength="1000" ${locked ? 'disabled' : ''}>${escapeHTML(draft.editedText || draft.draftText)}</textarea></label>
+      <label><span>Reply</span><textarea data-reply-text maxlength="1000" ${locked ? 'disabled' : ''}>${escapeHTML(reply)}</textarea></label>
       ${draft.failureReason ? `<p class="meta-line">Last attempt failed: ${escapeHTML(draft.failureReason)}</p>` : ''}
       <div class="learning-actions">
-        ${locked ? '' : `<button class="button primary small" data-reply-approve="${escapeHTML(draft.id)}" ${postingEnabled ? '' : 'disabled title="Re-authorize YouTube to enable posting"'}>Approve &amp; post</button>
+        ${locked ? '' : `<button class="button primary small" data-reply-approve="${escapeHTML(draft.id)}" ${postingEnabled && eligible ? '' : 'disabled title="Check the parent comment and YouTube permissions"'}>Approve &amp; post</button>
         <button class="text-button" data-reply-save="${escapeHTML(draft.id)}">Save edit</button>
         <button class="text-button danger-text" data-reply-discard="${escapeHTML(draft.id)}">Discard</button>`}
       </div>
@@ -818,12 +833,23 @@ function renderEngagementDetail() {
 }
 
 async function loadEngagementDetail(videoId) {
-  if (!videoId) return;
+  if (!videoId || ui.loadingEngagement === videoId) return;
+  ui.loadingEngagement = videoId;
+  const request = ui.engagementRequest = (ui.engagementRequest || 0) + 1;
   try {
     const data = await api(`/api/engagement/${encodeURIComponent(videoId)}`);
-    ui.engagementDetail = data.result;
+    if (request !== ui.engagementRequest || ui.engagementVideoId !== videoId) return;
+    const insight = data.result?.insight;
+    ui.engagementDetail = insight?.videoId === videoId ? { ...data.result, videoId } : { videoId };
     renderEngagementDetail();
-  } catch (_error) { /* toast already shown by api() */ }
+  } catch {
+    if (request === ui.engagementRequest && ui.engagementVideoId === videoId) {
+      ui.engagementDetail = { videoId };
+      renderEngagementDetail();
+    }
+  } finally {
+    if (request === ui.engagementRequest) ui.loadingEngagement = null;
+  }
 }
 
 function renderAudienceIdeas() {
@@ -1640,7 +1666,7 @@ document.addEventListener('click', async event => {
       ui.engagementDetail = null;
       renderEngagement(ui.state?.engagement || {});
     } catch (_error) { /* toast shown */ } finally {
-      draftEngagement.disabled = false;
+      draftEngagement.disabled = ui.engagementDetail?.insight?.analysisMethod !== 'ai';
     }
   }
 
@@ -1648,14 +1674,14 @@ document.addEventListener('click', async event => {
   if (replySave) {
     const card = replySave.closest('[data-reply-card]');
     const text = card?.querySelector('[data-reply-text]')?.value || '';
-    await mutate(`/api/engagement/replies/${encodeURIComponent(replySave.dataset.replySave)}`, 'PATCH', { editedText: text }, 'Reply draft updated.').catch(() => {});
+    await mutate(`/api/engagement/replies/${encodeURIComponent(replySave.dataset.replySave)}`, 'PATCH', { editedText: text }, 'Reply draft updated.').then(() => unsavedReplies.delete(replySave.dataset.replySave)).catch(() => {});
     ui.engagementDetail = null;
     renderEngagement(ui.state?.engagement || {});
   }
 
   const replyDiscard = event.target.closest('[data-reply-discard]');
   if (replyDiscard) {
-    await mutate(`/api/engagement/replies/${encodeURIComponent(replyDiscard.dataset.replyDiscard)}`, 'PATCH', { discard: true }, 'Reply draft discarded.').catch(() => {});
+    await mutate(`/api/engagement/replies/${encodeURIComponent(replyDiscard.dataset.replyDiscard)}`, 'PATCH', { discard: true }, 'Reply draft discarded.').then(() => unsavedReplies.delete(replyDiscard.dataset.replyDiscard)).catch(() => {});
     ui.engagementDetail = null;
     renderEngagement(ui.state?.engagement || {});
   }
@@ -1666,7 +1692,7 @@ document.addEventListener('click', async event => {
     const text = card?.querySelector('[data-reply-text]')?.value || '';
     if (!text.trim()) return showToast('Reply text is empty.', 'error');
     if (confirm(`Post this reply to YouTube?\n\n${text}`)) {
-      await mutate(`/api/engagement/replies/${encodeURIComponent(replyApprove.dataset.replyApprove)}/approve`, 'POST', { confirmed: true, editedText: text }, 'Reply posted to YouTube.').catch(() => {});
+      await mutate(`/api/engagement/replies/${encodeURIComponent(replyApprove.dataset.replyApprove)}/approve`, 'POST', { confirmed: true, editedText: text }, 'Reply posted to YouTube.').then(() => unsavedReplies.delete(replyApprove.dataset.replyApprove)).catch(() => {});
       ui.engagementDetail = null;
       renderEngagement(ui.state?.engagement || {});
     }

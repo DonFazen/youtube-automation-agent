@@ -3761,7 +3761,7 @@ class SystemTest {
     try {
       for (const suffix of ['m1', 'm2', 'm3']) {
         await db.upsertAudienceComment({
-          commentId: `${videoId}_${suffix}`, videoId,
+          commentId: `${videoId}_${suffix}`, videoId, authorChannelId: suffix,
           text: `Please cover local caching next (${suffix})`, publishedAt: new Date().toISOString()
         });
       }

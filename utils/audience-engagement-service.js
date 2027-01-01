@@ -113,40 +113,51 @@ class AudienceEngagementService {
     return comments.filter(comment => comment.commentId && comment.text);
   }
 
-  // Watermark is keyed on top-level publish time (order=time is newest-first);
-  // new replies inside old threads are only picked up when their thread re-enters a page.
-  // A first sync of a video with more comments than maxCommentsPerSync stops at the cap but
-  // still records the newest comment as the watermark, so the older backlog beyond that cap is
-  // never backfilled by later runs.
+  // The cursor tracks unfinished pages. The watermark only describes the newest top-level item.
   async syncVideoComments(videoId, meta = {}) {
     const existing = await this.db.getEngagementInsight(videoId);
     const watermark = existing?.newestCommentAt ? new Date(existing.newestCommentAt) : null;
     const channelId = await this.resolveChannelId();
-    let pageToken;
-    let fetched = 0;
-    let newest = watermark;
-    let reachedWatermark = false;
-    let disabled = false;
-
+    if (channelId) await this.db.refreshAudienceOwnership?.(videoId, channelId);
+    let fetched = 0, newest = watermark, disabled = false;
+    let pageToken = existing?.backfillToken || undefined;
+    const cap = Math.max(1, Math.floor(this.maxCommentsPerSync) || 1);
+    const visited = new Set();
+    let backfillToken = null;
     try {
-      do {
+      pages: do {
+        visited.add(pageToken);
         const page = await this.listCommentThreads({ videoId, pageToken });
+        let reachedWatermark = false;
         for (const item of page.items || []) {
-          const threadComments = this.mapThread(item, videoId, channelId);
-          // Not threadComments[0]: without text the top-level comment is dropped and a reply comes first.
           const topPublished = new Date(item.snippet?.topLevelComment?.snippet?.publishedAt || NaN);
-          if (watermark && topPublished <= watermark) {
-            reachedWatermark = true;
-            break;
-          }
-          for (const comment of threadComments) {
-            await this.db.upsertAudienceComment(comment);
+          if (topPublished > (newest || 0)) newest = topPublished;
+          if (watermark && topPublished < watermark) reachedWatermark = true;
+          for (const comment of this.mapThread(item, videoId, channelId)) {
+            const old = await this.db.getAudienceComment?.(comment.commentId);
+            if (old) {
+              if (!channelId && old.isChannelOwner) comment.isChannelOwner = true;
+              if (!comment.authorChannelId) {
+                comment.authorChannelId = old.authorChannelId;
+                comment.isChannelOwner = old.isChannelOwner;
+              }
+              if (['text','likeCount','replyCount','authorChannelId','authorName','updatedAtYouTube','isChannelOwner']
+                .every(key => old[key] === comment[key])) continue;
+            } else if (!this.db.getAudienceComment && watermark && topPublished <= watermark) continue;
+            if (fetched >= cap) {
+              // Revisit the interrupted page, skipping already persisted IDs and edits.
+              backfillToken = pageToken || null;
+              break pages;
+            }
+            await this.db.upsertAudienceComment({ ...comment, ownerVerified: Boolean(channelId && comment.authorChannelId) });
             fetched++;
           }
-          if (topPublished > (newest || 0)) newest = topPublished;
         }
-        pageToken = reachedWatermark ? null : page.nextPageToken || null;
-      } while (pageToken && fetched < this.maxCommentsPerSync);
+        pageToken = page.nextPageToken || null;
+        if (visited.has(pageToken)) break;
+        if (fetched >= cap) { backfillToken = pageToken; break; }
+        if (reachedWatermark && !existing?.backfillToken && !fetched) break;
+      } while (pageToken);
     } catch (error) {
       if (error?.errors?.[0]?.reason === 'commentsDisabled') {
         disabled = true;
@@ -163,6 +174,7 @@ class AudienceEngagementService {
       title: meta.title || existing?.title || null,
       commentCount: counts.total,
       lastSyncedAt: new Date().toISOString(),
+      backfillToken,
       newestCommentAt: newest ? newest.toISOString() : existing?.newestCommentAt || null
     });
     return { videoId, fetched, disabled, insight };
@@ -240,17 +252,17 @@ Comments: ${JSON.stringify(payload)}`;
 
   async analyzeVideo(videoId) {
     // Top-level comments claim the analysis budget first; replies fill any remaining room.
-    const selected = await this.db.listAudienceComments({ videoId, topLevelOnly: true, limit: this.maxCommentsPerAnalysis });
+    const selected = await this.db.listAudienceComments({ videoId, viewersOnly: true, topLevelOnly: true, limit: this.maxCommentsPerAnalysis });
     if (selected.length < this.maxCommentsPerAnalysis) {
       const seen = new Set(selected.map(comment => comment.commentId));
-      const all = await this.db.listAudienceComments({ videoId, limit: this.maxCommentsPerAnalysis });
+      const all = await this.db.listAudienceComments({ videoId, viewersOnly: true, limit: this.maxCommentsPerAnalysis });
       for (const comment of all) {
         if (selected.length >= this.maxCommentsPerAnalysis) break;
         if (!seen.has(comment.commentId)) selected.push(comment);
       }
     }
     const comments = selected.filter(comment => !comment.isChannelOwner);
-    if (!comments.length) return this.db.getEngagementInsight(videoId);
+    if (!comments.length) return null;
 
     let analysis;
     let method = 'ai';
@@ -263,6 +275,7 @@ Comments: ${JSON.stringify(payload)}`;
         const parsed = this.parseAIJsonResponse(response);
         if (!parsed) throw new Error('The analysis response was not valid JSON');
         analysis = this.normalizeAnalysis(parsed, comments);
+        if (!analysis.perComment.size) throw new Error('No viewer classifications were supplied');
       } catch (error) {
         this.logger.warn(`AI comment analysis failed; recording mechanical facts only: ${error.message}`);
         analysis = this.buildFallbackAnalysis(comments);
@@ -276,9 +289,15 @@ Comments: ${JSON.stringify(payload)}`;
     const sentimentCounts = { positive: 0, neutral: 0, negative: 0 };
     const attentionFlags = [];
     for (const comment of comments) {
-      const entry = analysis.perComment.get(comment.commentId) || { flags: [], sentiment: 'neutral' };
-      sentimentCounts[entry.sentiment] += 1;
-      await this.db.setAudienceCommentAnalysis(comment.commentId, entry.flags);
+      const classification = analysis.perComment.get(comment.commentId);
+      const entry = classification || { flags: comment.flags || [] };
+      if (method === 'fallback') {
+        entry.flags = [...new Set([...entry.flags, ...(comment.flags || []).filter(flag => QUARANTINE_FLAGS.includes(flag))])];
+      }
+      if (classification) {
+        sentimentCounts[entry.sentiment] += 1;
+        await this.db.setAudienceCommentAnalysis(comment.commentId, entry.flags);
+      }
       const quarantine = entry.flags.filter(flag => QUARANTINE_FLAGS.includes(flag));
       if (quarantine.length) {
         attentionFlags.push({
@@ -291,7 +310,7 @@ Comments: ${JSON.stringify(payload)}`;
 
     const insight = await this.db.saveEngagementInsight({
       videoId,
-      analyzedCount: comments.length,
+      analyzedCount: analysis.perComment.size,
       sentiment: method === 'ai' ? { method, ...sentimentCounts } : { method },
       themes: analysis.themes,
       attentionFlags,
@@ -329,28 +348,32 @@ Comments: ${JSON.stringify(payload)}`;
       const topic = this.normalizedTopic(theme.title);
       if (!topic) continue;
       const sampleComments = [];
-      for (const commentId of (theme.commentIds || []).slice(0, 5)) {
+      const authors = new Set();
+      for (const commentId of new Set(theme.commentIds || [])) {
         const comment = await this.db.getAudienceComment(commentId);
-        if (!comment) continue;
+        if (!comment || comment.isChannelOwner || comment.flags?.some(f => QUARANTINE_FLAGS.includes(f))) continue;
+        if (comment.authorChannelId) authors.add(comment.authorChannelId);
+        if (sampleComments.length === 5) continue;
         sampleComments.push({
           commentId,
           permalink: this.permalink(videoId, commentId),
           excerpt: String(comment.text || '').slice(0, 140)
         });
       }
+      if (authors.size < 3) continue;
       saved.push(await this.db.saveLearningRecommendation({
         fingerprint: this.audienceFingerprint(videoId, topic),
         category: 'audience_demand',
         title: `Audience request: ${theme.title}`,
-        rationale: `${theme.count} commenters on "${insight.title || videoId}" raised this: ${theme.summary}`,
-        evidence: { videoId, themeTitle: theme.title, askCount: theme.count, sampleComments },
+        rationale: `${authors.size} distinct commenters on "${insight.title || videoId}" raised this: ${theme.summary}`,
+        evidence: { videoId, themeTitle: theme.title, askCount: authors.size, commentCount: theme.count, sampleComments },
         proposedChange: {
           target: 'future_topics',
           topic: theme.title,
           angle: theme.summary,
           autoEditPublishedContent: false
         },
-        confidence: this.confidenceForAskCount(theme.count)
+        confidence: this.confidenceForAskCount(authors.size)
       }));
     }
     return saved;
@@ -377,8 +400,7 @@ Comments: ${JSON.stringify(payload)}`;
         const outcome = await this.syncVideoComments(videoId, video);
         results.synced++;
         if (outcome.fetched > 0) {
-          await this.analyzeVideo(videoId);
-          results.analyzed++;
+          if (await this.analyzeVideo(videoId)) results.analyzed++;
         }
       } catch (error) {
         results.failed++;
@@ -426,12 +448,12 @@ Comments: ${JSON.stringify(payload)}`;
       throw error;
     }
     const insight = await this.db.getEngagementInsight(videoId);
-    if (!insight || insight.analysisMethod !== 'ai') {
+    if (!insight || insight.analysisMethod !== 'ai' || !insight.analyzedAt) {
       const error = new Error('Run an AI comment analysis before drafting replies');
       error.status = 409;
       throw error;
     }
-    const comments = await this.db.listAudienceComments({ videoId, topLevelOnly: true, limit: this.maxCommentsPerAnalysis });
+    const comments = await this.db.listAudienceComments({ videoId, viewersOnly: true, topLevelOnly: true, limit: this.maxCommentsPerAnalysis });
     const targets = input.commentId
       ? comments.filter(comment => comment.commentId === input.commentId && this.replyEligible(comment))
       : this.selectReplyTargets(comments, this.maxDraftsPerRun);
@@ -450,14 +472,17 @@ Comments: ${JSON.stringify(payload)}`;
     const drafts = [];
     for (const entry of Array.isArray(entries) ? entries : []) {
       const target = byId.get(entry?.commentId);
-      const text = String(entry?.reply || '').trim().slice(0, 1000);
+      const text = typeof entry?.reply === 'string' ? Array.from(entry.reply.trim()).slice(0, 1000).join('') : '';
       if (!target || !text || /(https?:\/\/|www\.)/i.test(text)) continue;
-      drafts.push(await this.db.saveReplyDraft({
+      byId.delete(target.commentId);
+      const saved = await this.db.saveReplyDraft({
+        preserveEdits: true,
         commentId: target.commentId,
         videoId,
         draftText: text,
         rationale: String(entry?.rationale || '').slice(0, 300)
-      }));
+      });
+      if (saved?.status === 'proposed') drafts.push(saved);
     }
     if (!drafts.length) {
       const error = new Error('The AI provider returned no usable reply drafts');
@@ -485,7 +510,7 @@ Comments: ${JSON.stringify(payload)}`;
 
   async updateReplyDraft(draftId, changes = {}) {
     const draft = await this.requireDraft(draftId);
-    if (draft.status === 'posted') {
+    if (['posting','posted','reconciliation_required'].includes(draft.status)) {
       const error = new Error('A posted reply cannot be changed');
       error.status = 409;
       throw error;
@@ -494,7 +519,7 @@ Comments: ${JSON.stringify(payload)}`;
       return this.db.updateReplyDraft(draftId, { status: 'discarded' });
     }
     if (typeof changes.editedText === 'string') {
-      const text = changes.editedText.trim().slice(0, 1000);
+      const text = Array.from(changes.editedText.trim()).slice(0, 1000).join('');
       if (!text) {
         const error = new Error('Reply text cannot be empty');
         error.status = 400;
@@ -514,8 +539,8 @@ Comments: ${JSON.stringify(payload)}`;
       error.code = 'REPLY_APPROVAL_REQUIRED';
       throw error;
     }
-    let draft = await this.requireDraft(draftId);
-    if (draft.status === 'posted') {
+    const draft = await this.requireDraft(draftId);
+    if (['posting','posted','reconciliation_required'].includes(draft.status)) {
       const error = new Error('This reply was already posted');
       error.status = 409;
       throw error;
@@ -538,28 +563,38 @@ Comments: ${JSON.stringify(payload)}`;
       error.status = 429;
       throw error;
     }
-    if (typeof input.editedText === 'string' && input.editedText.trim()) {
-      draft = await this.db.updateReplyDraft(draftId, { editedText: input.editedText.trim().slice(0, 1000) });
+    if (input.editedText !== undefined && (typeof input.editedText !== 'string' || !input.editedText.trim())) {
+      throw Object.assign(new Error('Reply text cannot be empty'), { status: 400 });
     }
-    const text = (draft.editedText || draft.draftText || '').trim();
+    const parent = await this.db.getAudienceComment(draft.commentId);
+    if (!this.replyEligible(parent) || parent.videoId !== draft.videoId) {
+      throw Object.assign(new Error('The original comment is missing or no longer eligible'), { status: 409 });
+    }
+    const text = Array.from((input.editedText ?? draft.editedText ?? draft.draftText ?? '').trim()).slice(0,1000).join('');
+    if (!text) throw Object.assign(new Error('Reply text cannot be empty'), { status: 400 });
+    if (!await this.db.claimReply(draftId, since, this.dailyReplyCap)) {
+      throw Object.assign(new Error('Reply already claimed or daily capacity reached'), { status: 409 });
+    }
+    let posted;
     try {
-      const posted = await this.insertComment({ parentId: draft.commentId, text });
+      posted = await this.insertComment({ parentId: draft.commentId, text });
       if (!posted?.id) throw new Error('YouTube did not return a comment id for the posted reply');
+      const saved = await this.db.updateReplyDraft(draftId, {
+        status: 'posted', editedText: text, postedCommentId: posted.id,
+        postedAt: new Date().toISOString(), failureReason: null
+      });
       await this.db.markAudienceCommentReplied(draft.commentId);
-      return await this.db.updateReplyDraft(draftId, {
-        status: 'posted',
-        postedCommentId: posted.id,
-        postedAt: new Date().toISOString(),
-        failureReason: null
-      });
+      return saved;
     } catch (error) {
+      // Leave the durable claim locked if even this recovery write fails.
+      const uncertain = Boolean(posted) || ['ETIMEDOUT','ECONNRESET'].includes(error.code);
       await this.db.updateReplyDraft(draftId, {
-        status: 'failed',
+        status: uncertain ? 'reconciliation_required' : 'failed',
+        editedText: text, postedCommentId: posted?.id ?? null,
         failureReason: String(error.message || 'Posting failed').slice(0, 300)
-      });
-      const wrapped = new Error(`The reply could not be posted: ${error.message}`);
-      wrapped.status = 502;
-      throw wrapped;
+      }).catch(() => {});
+      throw Object.assign(new Error(uncertain ? 'Check the reply on YouTube before retrying.' :
+        `The reply could not be posted: ${error.message}`), { status: 502 });
     }
   }
 
@@ -578,6 +613,7 @@ Comments: ${JSON.stringify(payload)}`;
       postedToday,
       needsAttentionCount: insights.reduce((sum, insight) => sum + (insight.attentionFlags?.length || 0), 0),
       pendingAudienceIdeas: pendingRecommendations.filter(item => item.category === 'audience_demand').length,
+      ...await this.db.engagementTotals?.(),
       postingEnabled: posting.enabled,
       postingDisabledReason: posting.reason,
       insights,

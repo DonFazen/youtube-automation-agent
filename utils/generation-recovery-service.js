@@ -1,7 +1,6 @@
 const fs = require('fs').promises;
 
 const { runFFmpeg } = require('./ffmpeg');
-const sharp = require('sharp');
 
 const GENERATION_STAGES = [
   'strategy',
@@ -104,7 +103,7 @@ class GenerationRecoveryService {
   async validatePathArtifact(filePath) {
     try {
       if (typeof filePath !== 'string' || !(await fs.stat(filePath)).isFile()) return false;
-      const image = sharp(filePath, { failOn: 'warning' });
+      const image = require('sharp')(filePath, { failOn: 'warning' });
       const { format } = await image.metadata();
       if (!['png', 'jpeg', 'webp', 'avif', 'heif', 'gif'].includes(format)) return false;
       await image.resize(1, 1).raw().toBuffer();
