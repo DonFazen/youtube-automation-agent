@@ -336,7 +336,9 @@ class YouTubeAutomationAgent {
       throw new Error('Channel strategy must be a JSON object');
     }
     const text = (key, fallback, max) => {
-      const value = String(body[key] ?? fallback ?? '').trim();
+      const raw = body[key] ?? fallback ?? '';
+      if (typeof raw !== 'string') throw new Error(`${key} must be a string`);
+      const value = raw.trim();
       if (value.length > max) throw new Error(`${key} must be ${max} characters or less`);
       return value;
     };
@@ -347,13 +349,22 @@ class YouTubeAutomationAgent {
 
     const rawPillars = body.contentPillars ?? current.contentPillars ?? [];
     if (!Array.isArray(rawPillars)) throw new Error('contentPillars must be an array');
-    const contentPillars = rawPillars.map(value => String(value).trim()).filter(Boolean);
+    if (rawPillars.some(value => typeof value !== 'string')) {
+      throw new Error('contentPillars must contain only strings');
+    }
+    const contentPillars = rawPillars.map(value => value.trim()).filter(Boolean);
     if (!contentPillars.length || contentPillars.length > 8 || contentPillars.some(value => value.length > 100)) {
       throw new Error('Provide 1 to 8 content pillars, each 100 characters or less');
     }
 
+    const numeric = (key, raw) => {
+      if (typeof raw !== 'number' && (typeof raw !== 'string' || !raw.trim())) {
+        throw new Error(`${key} must be a number`);
+      }
+      return Number(raw);
+    };
     const integer = (key, fallback, min, max) => {
-      const value = Number(body[key] ?? fallback);
+      const value = numeric(key, body[key] ?? fallback);
       if (!Number.isInteger(value) || value < min || value > max) {
         throw new Error(`${key} must be an integer from ${min} to ${max}`);
       }
@@ -376,7 +387,7 @@ class YouTubeAutomationAgent {
     const optionalNumber = (key, fallback, min, max) => {
       const raw = body[key] ?? fallback;
       if (raw === undefined || raw === null || raw === '') return null;
-      const value = Number(raw);
+      const value = numeric(key, raw);
       if (!Number.isFinite(value) || value < min || value > max) {
         throw new Error(`${key} must be a number from ${min} to ${max}`);
       }
