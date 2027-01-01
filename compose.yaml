@@ -1,0 +1,14 @@
+services:
+  studio:
+    build: .
+    init: true
+    environment:
+      API_KEY: ${STUDIO_CONTAINER_KEY:?Set a private STUDIO_CONTAINER_KEY before starting}
+      STUDIO_SETUP_MODE: "true"
+    ports:
+      - "127.0.0.1:3456:3456"
+    volumes:
+      - studio-data:/studio/data
+    shm_size: 512mb
+volumes:
+  studio-data:
