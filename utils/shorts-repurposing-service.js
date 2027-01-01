@@ -10,6 +10,21 @@ function clamp(value, minimum, maximum) {
   return Math.min(maximum, Math.max(minimum, Number(value) || minimum));
 }
 
+function validTime(value) {
+  if (typeof value !== 'string') throw new Error('Short publish time is invalid');
+  const raw = value.trim();
+  const match = /^(\d{4})-(\d{2})-(\d{2})(?:$|[T\s])/.exec(raw);
+  if (!match) throw new Error('Short publish time is invalid');
+  const [year, month, day] = [Number(match[1]), Number(match[2]), Number(match[3])];
+  const calendar = new Date(Date.UTC(year, month - 1, day));
+  if (calendar.getUTCFullYear() !== year || calendar.getUTCMonth() !== month - 1 || calendar.getUTCDate() !== day) {
+    throw new Error('Short publish time is invalid');
+  }
+  const date = new Date(raw);
+  if (Number.isNaN(date.getTime())) throw new Error('Short publish time is invalid');
+  return date;
+}
+
 function sentence(value = '') {
   return String(value).trim().split(/(?<=[.!?])\s+/)[0]?.trim() || '';
 }
@@ -38,6 +53,7 @@ class ShortsRepurposingService {
     this.width = Number(options.width || 1080);
     this.height = Number(options.height || 1920);
     this.runFFmpeg = options.runFFmpeg || runFFmpeg;
+    this.rendering = new Set();
   }
 
   async propose(productionId, input = {}) {
@@ -67,8 +83,8 @@ class ShortsRepurposingService {
     const baseTime = this.nextPublishBase(bundle);
     const inheritedEvidence = this.inheritedEvidence(bundle);
     const clips = windows.map((window, position) => {
-      const lead = window.scenes[0];
-      const hook = sentence(lead.scriptText) || lead.label || sourceTitle;
+      const lead = window.scenes.find(scene => scene.narrationStatus !== 'intentional_silence' && scene.scriptText?.trim());
+      const hook = sentence(lead?.scriptText) || sourceTitle;
       const title = truncate(hook, 96);
       return {
         productionId,
@@ -144,33 +160,30 @@ class ShortsRepurposingService {
       error.status = 409;
       throw error;
     }
+    if (clip.status === 'rendering' || this.rendering.has(clipId)) {
+      throw Object.assign(new Error('Wait for the Short to finish rendering before editing'), { status: 409 });
+    }
     const changes = {};
     if (input.title !== undefined) {
-      const title = String(input.title).trim();
-      if (!title || title.length > 100) throw new Error('Short title must be between 1 and 100 characters');
+      if (typeof input.title !== 'string') throw new Error('Short title must be text');
+      const title = input.title.trim();
+      if (!title || Array.from(title).length > 100) throw new Error('Short title must be between 1 and 100 characters');
       changes.title = title;
     }
-    if (input.description !== undefined) changes.description = String(input.description).trim().slice(0, 5000);
+    if (input.description !== undefined) {
+      if (typeof input.description !== 'string') throw new Error('Short description must be text');
+      changes.description = Array.from(input.description.trim()).slice(0, 5000).join('');
+    }
     if (input.tags !== undefined) {
-      const tags = Array.isArray(input.tags) ? input.tags : String(input.tags).split(',');
-      changes.tags = [...new Set(tags.map(tag => String(tag).trim()).filter(Boolean))].slice(0, 30);
+      if (!Array.isArray(input.tags) && typeof input.tags !== 'string') throw new Error('Invalid Short tags');
+      changes.tags = normalizeTags(input.tags);
     }
     if (input.layout !== undefined) {
       if (!LAYOUTS.has(input.layout)) throw new Error('Short layout must be blur, crop, or stacked');
       changes.layout = input.layout;
     }
     if (input.publishTime !== undefined) {
-      if (typeof input.publishTime !== 'string') throw new Error('Short publish time is invalid');
-      const raw = input.publishTime.trim();
-      const match = /^(\d{4})-(\d{2})-(\d{2})(?:$|[T\s])/.exec(raw);
-      if (!match) throw new Error('Short publish time is invalid');
-      const [year, month, day] = [Number(match[1]), Number(match[2]), Number(match[3])];
-      const calendar = new Date(Date.UTC(year, month - 1, day));
-      if (calendar.getUTCFullYear() !== year || calendar.getUTCMonth() !== month - 1 || calendar.getUTCDate() !== day) {
-        throw new Error('Short publish time is invalid');
-      }
-      const date = new Date(raw);
-      if (Number.isNaN(date.getTime())) throw new Error('Short publish time is invalid');
+      const date = validTime(input.publishTime);
       changes.publishTime = date.toISOString();
     }
     if (input.privacyStatus !== undefined) {
@@ -186,6 +199,13 @@ class ShortsRepurposingService {
   }
 
   async render(productionId, clipId) {
+    if (this.rendering.has(clipId)) throw Object.assign(new Error('Already rendering this Short'), { status: 409 });
+    this.rendering.add(clipId);
+    try { return await this.renderClip(productionId, clipId); }
+    finally { this.rendering.delete(clipId); }
+  }
+
+  async renderClip(productionId, clipId) {
     const bundle = await this.requireSource(productionId);
     const clip = await this.requireClip(productionId, clipId);
     if (['approved', 'scheduled', 'uploading', 'published', 'reconciliation_required'].includes(clip.status)) {
@@ -195,8 +215,11 @@ class ShortsRepurposingService {
     }
     const sourceVideo = bundle.assets?.finalVideo?.path;
     await this.requireFile(sourceVideo, 'The approved source MP4 is missing');
-    const sourceScenes = (bundle.scenes || []).filter(scene => clip.sourceSceneIds.includes(scene.id));
-    if (!sourceScenes.length) throw new Error('The selected source scenes no longer exist');
+    const byId = new Map((bundle.scenes || []).map(scene => [scene.id, scene]));
+    const sourceScenes = clip.sourceSceneIds.map(id => byId.get(id));
+    if (!sourceScenes.length || sourceScenes.some(scene => !scene)) {
+      throw new Error('Selected scenes no longer exist. Regenerate the Short draft from the current scenes.');
+    }
 
     const directory = path.join(this.dataRoot, productionId);
     await fs.mkdir(directory, { recursive: true });
@@ -214,7 +237,11 @@ class ShortsRepurposingService {
         '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '21',
         '-c:a', 'aac', '-b:a', '160k', '-movflags', '+faststart', '-shortest', outputPath
       ]);
-      await this.runFFmpeg(['-v', 'error', '-i', outputPath, '-f', 'null', '-']);
+      const { stdout } = await this.runFFmpeg(['-v', 'error', '-xerror', '-progress', 'pipe:1',
+        '-i', outputPath, '-map', '0:v:0', '-map', '0:a?', '-fps_mode', 'passthrough', '-f', 'null', '-']);
+      const frames = Number([...stdout.matchAll(/^frame=\s*(\d+)/gm)].at(-1)?.[1]);
+      // All layouts render at 30 fps. Allow one frame at the trim boundary.
+      if (!frames || Math.abs(frames - clip.duration * 30) > 1) throw new Error('Short duration mismatch. Check the source length and regenerate the excerpt.');
       const stats = await fs.stat(outputPath);
       if (!stats.isFile() || stats.size <= 0) throw new Error('FFmpeg returned an empty Short');
       return this.db.updateShortClip(clip.id, {
@@ -254,6 +281,26 @@ class ShortsRepurposingService {
   }
 
   buildCaptions(scenes, duration) {
+    if (scenes.length > 1 && scenes.some(s => s.narrationStatus === 'intentional_silence')) {
+      let cursor = 0, number = 0;
+      const limit = Math.floor(duration * 1000);
+      const weights = scenes.map(s => Number(s.duration) > 0 ? Number(s.duration) : 1);
+      const scale = Math.min(1, duration / weights.reduce((a,b) => a+b, 0));
+      const lines = [];
+      for (const [i, scene] of scenes.entries()) {
+        const start = cursor;
+        cursor = Math.min(limit, cursor + Math.round(weights[i] * scale * 1000));
+        if (scene.narrationStatus === 'intentional_silence' || cursor <= start) continue;
+        const words = String(scene.scriptText || '').trim().split(/\s+/).filter(Boolean);
+        const count = Math.min(cursor - start, Math.ceil(words.length / 7));
+        const time = n => srtTime(start + Math.round((cursor - start) * n / count));
+        for (let n = 0; n < count; n++) {
+          const phrase = words.slice(Math.floor(n*words.length/count),Math.floor((n+1)*words.length/count)).join(' ');
+          lines.push(`${++number}\n${time(n)} --> ${time(n+1)}\n${phrase}\n`);
+        }
+      }
+      return lines.join('\n');
+    }
     const chunks = [];
     let intentionalSilence = false;
     for (const scene of scenes) {
@@ -316,14 +363,13 @@ class ShortsRepurposingService {
       throw error;
     }
     await this.requireFile(clip.outputPath, 'The rendered Short MP4 is missing');
-    const publishTime = new Date(input.publishTime || clip.publishTime);
-    if (Number.isNaN(publishTime.getTime())) throw new Error('Choose a valid Short publish time');
+    const publishTime = validTime(input.publishTime === undefined ? clip.publishTime : input.publishTime);
     const privacyStatus = input.privacyStatus || clip.privacyStatus || 'private';
     if (!['private', 'unlisted', 'public'].includes(privacyStatus)) throw new Error('Short privacy is invalid');
     const parentUrl = bundle.schedule?.youtube_url || bundle.schedule?.youtubeUrl;
-    const description = parentUrl && !clip.description.includes(parentUrl)
-      ? `${clip.description}\n\nWatch the full video: ${parentUrl}`.slice(0, 5000)
-      : clip.description;
+    const suffix = parentUrl ? `\n\nWatch the full video: ${parentUrl}` : '';
+    const description = parentUrl && !clip.description.includes(parentUrl) &&
+      Array.from(clip.description + suffix).length <= 5000 ? clip.description + suffix : clip.description;
     const audio = bundle.assets?.audio || {};
     const schedule = await this.publishing.scheduleContent({
       id: clip.id,

@@ -319,6 +319,11 @@ class YouTubeAutomationAgent {
       }
       const limits = { angle: 500, rationale: 1000, audience: 500, objective: 1000, valueProposition: 1000, constraints: 2000, pillar: 100 };
       value.strategyContext = {};
+      // Only the internal operator passes a catalog selected during planning.
+      if (body.source === 'autonomous_operator' && Array.isArray(body.strategyContext.researchSources)) {
+        value.strategyContext.researchSources = body.strategyContext.researchSources.filter(source =>
+          typeof source?.url === 'string' && /^https?:\/\//i.test(source.url));
+      }
       for (const [key, max] of Object.entries(limits)) {
         if (body.strategyContext[key] === undefined || body.strategyContext[key] === null) continue;
         if (typeof body.strategyContext[key] !== 'string' || body.strategyContext[key].length > max) {
@@ -578,7 +583,7 @@ class YouTubeAutomationAgent {
       try {
         const [stats, jobs, pipeline, schedule, events, notifications, profile, settings, ideas, analytics, learning, activation, channelStrategy, operatorRuns, readiness, engagement, experiments] = await Promise.all([
           this.db.getStats(),
-          this.db.listGenerationJobs(20),
+          this.db.listGenerationJobs(20, { includeActionable: true }),
           this.db.getPipelineOverview(50),
           this.db.getUpcomingSchedule(30),
           this.db.getRecentAutomationEvents(20),
@@ -1519,11 +1524,11 @@ class YouTubeAutomationAgent {
       });
       await this.db.updateGenerationJob(jobId, {
         status: 'completed',
-        stage: result.reviewStatus === 'approved' ? 'scheduled' : result.reviewStatus,
+        stage: result.reviewStatus === 'approved' && result.scheduledFor ? 'scheduled' : result.reviewStatus,
         progress: 100,
         productionId: result.contentId,
         title: result.title,
-        details: { reviewStatus: result.reviewStatus, qualityScore: result.qualityScore },
+        details: { reviewStatus: result.reviewStatus, qualityScore: result.qualityScore, scheduledFor: result.scheduledFor ?? null },
         completedAt: new Date().toISOString()
       });
       await this.db.setSetting('last_content_generation', new Date().toISOString());

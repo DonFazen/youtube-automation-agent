@@ -87,7 +87,7 @@ class PublishingSchedulingAgent {
       };
       
       const saved = await this.db.saveScheduleEntry(scheduleEntry) || scheduleEntry;
-      this.publishQueue.push(saved);
+      if (!this.publishQueue.some(item => item.id === saved.id)) this.publishQueue.push(saved);
       this.publishQueue.sort((a, b) => new Date(a.publishTime) - new Date(b.publishTime));
       
       this.logger.info(`Content scheduled for: ${saved.publishTime}`);
@@ -442,9 +442,12 @@ class PublishingSchedulingAgent {
 
     this.logger.info(`Processing publish queue: ${readyToPublish.length} item(s) ready to publish...`);
 
+    let publishedCount = 0;
     for (const entry of readyToPublish) {
       try {
-        await this.publishContent(entry.productionId);
+        const result = await this.publishContent(entry.productionId);
+        if (result?.status !== 'published') continue;
+        publishedCount++;
         this.logger.info(`Auto-published: ${entry.title}`);
       } catch (error) {
         if (error.code === 'READINESS_BLOCKED') {
@@ -461,7 +464,7 @@ class PublishingSchedulingAgent {
       }
     }
     
-    return readyToPublish.length;
+    return publishedCount;
   }
 
   async getUpcomingSchedule(days = 7) {
@@ -471,7 +474,7 @@ class PublishingSchedulingAgent {
     return this.publishQueue
       .filter(entry => {
         const publishTime = new Date(entry.publishTime);
-        return publishTime >= now && publishTime <= endDate;
+        return entry.status === 'scheduled' && publishTime >= now && publishTime <= endDate;
       })
       .sort((a, b) => new Date(a.publishTime) - new Date(b.publishTime));
   }
@@ -479,7 +482,9 @@ class PublishingSchedulingAgent {
   async optimizePublishTimes() {
     // Analyze channel analytics to find optimal publish times
     const analytics = await this.getChannelAnalytics();
+    if (!analytics?.optimalDays?.length || !analytics?.optimalHours?.length || analytics.simulated) return;
     const optimalTimes = this.calculateOptimalTimes(analytics);
+    const reserved = new Set(this.publishQueue.map(item => Date.parse(item.publishTime)));
     
     // Update scheduled content with better times
     for (const entry of this.publishQueue) {
@@ -487,9 +492,11 @@ class PublishingSchedulingAgent {
         const currentTime = new Date(entry.publishTime);
         const betterTime = this.findBetterTime(currentTime, optimalTimes);
         
-        if (betterTime && betterTime.getTime() !== currentTime.getTime()) {
-          entry.publishTime = betterTime.toISOString();
-          await this.db.updateScheduleEntry(entry);
+        if (betterTime && betterTime > Date.now() && !reserved.has(betterTime.getTime())) {
+          const next = { ...entry, publishTime: betterTime.toISOString() };
+          await this.db.updateScheduleEntry(next);
+          reserved.add(betterTime.getTime());
+          Object.assign(entry, next);
           this.logger.info(`Optimized publish time for: ${entry.title}`);
         }
       }
@@ -497,29 +504,8 @@ class PublishingSchedulingAgent {
   }
 
   async getChannelAnalytics() {
-    try {
-      // Get channel analytics for the last 30 days
-      const response = await this.youtube.channels.list({
-        part: 'statistics',
-        mine: true
-      });
-      
-      // In a full implementation, you'd use YouTube Analytics API
-      // For now, we'll return simulated data
-      return {
-        totalViews: response.data.items[0]?.statistics?.viewCount || 0,
-        subscribers: response.data.items[0]?.statistics?.subscriberCount || 0,
-        videos: response.data.items[0]?.statistics?.videoCount || 0,
-        optimalDays: ['Tuesday', 'Wednesday', 'Thursday'], // Most active days
-        optimalHours: [14, 15, 16, 20] // Most active hours
-      };
-    } catch (error) {
-      this.logger.error('Failed to get channel analytics:', error);
-      return {
-        optimalDays: ['Tuesday', 'Wednesday', 'Thursday'],
-        optimalHours: [14, 15, 16]
-      };
-    }
+    // Channel totals provide no evidence about the best hour for a specific audience.
+    return this.db.getMeasuredPublishingTimes?.() ?? null;
   }
 
   calculateOptimalTimes(analytics) {
@@ -570,28 +556,34 @@ class PublishingSchedulingAgent {
     return null; // No better time found
   }
 
+  async publicationHistory() {
+    if (!this.db.getPublishedEntries) return this.publishQueue.filter(entry => entry.status === 'published');
+    return this.db.getPublishedEntries();
+  }
+
   async createPublishingReport() {
+    const published = await this.publicationHistory();
     const report = {
       queueStatus: {
-        total: this.publishQueue.length,
+        total: this.publishQueue.filter(e => e.status !== 'published').length + published.length,
         scheduled: this.publishQueue.filter(e => e.status === 'scheduled').length,
-        published: this.publishQueue.filter(e => e.status === 'published').length,
+        published: published.length,
         failed: this.publishQueue.filter(e => e.status === 'failed').length
       },
       upcomingPublications: await this.getUpcomingSchedule(7),
-      recentPublications: this.publishQueue
+      recentPublications: published
         .filter(e => e.status === 'published' && 
                 new Date(e.publishedAt) > new Date(Date.now() - 7 * 24 * 60 * 60 * 1000))
         .sort((a, b) => new Date(b.publishedAt) - new Date(a.publishedAt)),
-      performance: await this.getPublishingPerformance(),
+      performance: await this.getPublishingPerformance(published),
       generatedAt: new Date().toISOString()
     };
     
     return report;
   }
 
-  async getPublishingPerformance() {
-    const published = this.publishQueue.filter(e => e.status === 'published');
+  async getPublishingPerformance(history) {
+    const published = history || await this.publicationHistory();
     
     if (published.length === 0) {
       return {
@@ -630,6 +622,7 @@ class PublishingSchedulingAgent {
     
     const dates = published.map(p => new Date(p.publishedAt)).sort((a, b) => a - b);
     const totalDays = (dates[dates.length - 1] - dates[0]) / (1000 * 60 * 60 * 24);
+    if (!(totalDays > 0)) return 'Insufficient data';
     const frequency = published.length / totalDays;
     
     if (frequency >= 1) return `${frequency.toFixed(1)} videos per day`;
@@ -679,12 +672,14 @@ class PublishingSchedulingAgent {
       throw new Error(`Content not found: ${contentId}`);
     }
     
-    entry.status = 'scheduled';
-    if (newPublishTime) {
-      entry.publishTime = new Date(newPublishTime).toISOString();
+    if (entry.status !== 'paused') throw Object.assign(new Error('Only paused entries may resume'), { status: 409 });
+    const when = new Date(newPublishTime ?? entry.publishTime);
+    if (!Number.isFinite(when.getTime()) || when.getTime() <= Date.now()) {
+      throw Object.assign(new Error('Choose a future publish time'), { status: 400 });
     }
-    
-    await this.db.updateScheduleEntry(entry);
+    const next = { ...entry, status: 'scheduled', publishTime: when.toISOString() };
+    await this.db.updateScheduleEntry(next);
+    Object.assign(entry, next);
     
     this.logger.info(`Content resumed: ${entry.title}`);
     return entry;
@@ -709,10 +704,9 @@ class PublishingSchedulingAgent {
       error.status = 409;
       throw error;
     }
-    entry.publishTime = publishTime.toISOString();
-    entry.status = 'scheduled';
-    entry.error = null;
-    await this.db.updateScheduleEntry(entry);
+    const next = { ...entry, publishTime: publishTime.toISOString(), status: 'scheduled', error: null };
+    await this.db.updateScheduleEntry(next);
+    Object.assign(entry, next);
     if (!this.publishQueue.some(item => item.id === entry.id)) this.publishQueue.push(entry);
     this.publishQueue.sort((a, b) => new Date(a.publishTime) - new Date(b.publishTime));
     return entry;

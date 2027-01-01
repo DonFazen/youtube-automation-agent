@@ -661,6 +661,7 @@ class Database {
       await this.executeQuery(tableQuery);
     }
 
+    await this.ensureColumns('keyword_performance', { best_views: 'REAL' });
     await this.ensureColumns('production_scenes', {
       narration_provider: 'TEXT',
       narration_model: 'TEXT',
@@ -835,7 +836,7 @@ class Database {
   }
 
   async ensureColumns(tableName, columns) {
-    const allowedTables = new Set(['production_scenes', 'channel_strategies', 'discoverability_audits', 'channel_profiles', 'content_ideas', 'creator_assets']);
+    const allowedTables = new Set(['production_scenes', 'channel_strategies', 'discoverability_audits', 'channel_profiles', 'content_ideas', 'creator_assets', 'keyword_performance']);
     if (!allowedTables.has(tableName)) throw new Error(`Unsupported migration table: ${tableName}`);
     const existing = new Set((await this.getAllRows(`PRAGMA table_info(${tableName})`)).map(column => column.name));
     for (const [columnName, definition] of Object.entries(columns)) {
@@ -1189,8 +1190,11 @@ class Database {
     return this.getGenerationJob(id);
   }
 
-  async listGenerationJobs(limit = 30) {
-    const rows = await this.getAllRows('SELECT * FROM generation_jobs ORDER BY created_at DESC LIMIT ?', [limit]);
+  async listGenerationJobs(limit = 30, { includeActionable = false } = {}) {
+    const rows = await this.getAllRows(`SELECT * FROM generation_jobs
+      WHERE id IN (SELECT id FROM generation_jobs ORDER BY created_at DESC, id DESC LIMIT ?)
+        OR (? AND status IN ('failed','interrupted','queued','running'))
+      ORDER BY created_at DESC, id DESC`, [limit, Number(includeActionable)]);
     return Promise.all(rows.map(async row => {
       const job = { ...row, details: JSON.parse(row.details || '{}'), cancelRequested: Boolean(row.cancel_requested) };
       job.checkpoints = await this.listGenerationCheckpoints(job.id);
@@ -2003,7 +2007,8 @@ class Database {
       `INSERT INTO publish_schedule (
         id, production_id, title, publish_time, status, 
         priority, metadata
-      ) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      ) SELECT ?, ?, ?, ?, ?, ?, ?
+        WHERE NOT EXISTS (SELECT 1 FROM publish_schedule WHERE production_id = ?)`,
       [
         id,
         entry.productionId,
@@ -2011,11 +2016,11 @@ class Database {
         entry.publishTime,
         entry.status,
         entry.priority,
-        JSON.stringify(entry.metadata)
+        JSON.stringify(entry.metadata),
+        entry.productionId
       ]
     );
-    
-    return entry;
+    return this.getLatestScheduleEntry(entry.productionId);
   }
 
   async updateScheduleEntry(entry) {
@@ -2065,6 +2070,11 @@ class Database {
     };
   }
 
+  async getPublishedEntries() {
+    const rows = await this.getAllRows("SELECT * FROM publish_schedule WHERE status = 'published' ORDER BY published_at DESC");
+    return rows.map(row => this.deserializeScheduleEntry(row));
+  }
+
   async getPublishQueue() {
     const rows = await this.getAllRows(
       `SELECT * FROM publish_schedule
@@ -2081,8 +2091,8 @@ class Database {
     
     const rows = await this.getAllRows(
       `SELECT * FROM publish_schedule 
-       WHERE publish_time BETWEEN datetime('now') AND datetime(?)
-       ORDER BY publish_time ASC`,
+       WHERE status = 'scheduled' AND julianday(publish_time) BETWEEN julianday('now') AND julianday(?)
+       ORDER BY julianday(publish_time) ASC`,
       [endDate.toISOString()]
     );
     
@@ -2151,7 +2161,8 @@ class Database {
         deltas = excluded.deltas,
         confidence = excluded.confidence,
         simulated = excluded.simulated,
-        measured_at = excluded.measured_at`,
+        measured_at = excluded.measured_at
+      WHERE performance_snapshots.simulated = 1 OR excluded.simulated = 0`,
       [
         id,
         snapshot.videoId,
@@ -2167,7 +2178,11 @@ class Database {
         snapshot.measuredAt || new Date().toISOString()
       ]
     );
-    return this.getPerformanceSnapshot(id);
+    const saved = await this.getRow(
+      'SELECT * FROM performance_snapshots WHERE video_id = ? AND measurement_window = ?',
+      [snapshot.videoId, snapshot.measurementWindow]
+    );
+    return this.parsePerformanceSnapshot(saved);
   }
 
   async getPerformanceSnapshot(id) {
@@ -2512,8 +2527,8 @@ class Database {
 
   async listExperimentSamples(experimentId, limit = 250) {
     const rows = await this.getAllRows(
-      `SELECT * FROM experiment_samples WHERE experiment_id = ?
-       ORDER BY captured_at ASC LIMIT ?`,
+      `SELECT * FROM (SELECT *, rowid AS sample_order FROM experiment_samples WHERE experiment_id = ?
+       ORDER BY captured_at DESC, rowid DESC LIMIT ?) ORDER BY captured_at ASC, sample_order ASC`,
       [experimentId, Math.max(1, Math.min(1000, Number(limit || 250)))]
     );
     return rows.map(row => ({
@@ -2947,34 +2962,23 @@ class Database {
 
   // Keyword performance
   async updateKeywordPerformance(keyword, views, videoId) {
-    const existing = await this.getRow(
-      'SELECT * FROM keyword_performance WHERE keyword = ?',
-      [keyword]
+    const count = Number(views);
+    if (!Number.isFinite(count) || count < 0) throw new TypeError('Invalid view count');
+    await this.executeQuery(
+      `INSERT INTO keyword_performance (keyword, total_uses, total_views, average_views, best_views,
+        best_performing_video, last_used, performance_score)
+       VALUES (?, 1, ?, ?, ?, ?, datetime('now'), ?)
+       ON CONFLICT(keyword) DO UPDATE SET
+         total_uses = total_uses + 1,
+         total_views = total_views + excluded.total_views,
+         average_views = (total_views + excluded.total_views) * 1.0 / (total_uses + 1),
+         performance_score = MIN(100, (total_views + excluded.total_views) / (1000.0 * (total_uses + 1))),
+         best_performing_video = CASE WHEN excluded.best_views > COALESCE(best_views, total_views)
+           THEN excluded.best_performing_video ELSE best_performing_video END,
+         best_views = MAX(COALESCE(best_views, total_views), excluded.best_views),
+         last_used = excluded.last_used`,
+      [keyword, count, count, count, videoId, Math.min(100, count / 1000)]
     );
-    
-    if (existing) {
-      await this.executeQuery(
-        `UPDATE keyword_performance SET 
-          total_uses = total_uses + 1,
-          total_views = total_views + ?,
-          average_views = (total_views + ?) / (total_uses + 1),
-          best_performing_video = CASE 
-            WHEN ? > (total_views / total_uses) THEN ?
-            ELSE best_performing_video
-          END,
-          last_used = datetime('now')
-        WHERE keyword = ?`,
-        [views, views, views, videoId, keyword]
-      );
-    } else {
-      await this.executeQuery(
-        `INSERT INTO keyword_performance (
-          keyword, total_uses, total_views, average_views,
-          best_performing_video, last_used, performance_score
-        ) VALUES (?, 1, ?, ?, ?, datetime('now'), ?)`,
-        [keyword, views, views, videoId, Math.min(100, views / 1000)]
-      );
-    }
   }
 
   async getKeywordHistory() {

@@ -153,7 +153,10 @@ class ManualShotRenderer {
       await this.runFFmpeg(['-y', '-f', 'concat', '-safe', '0', '-i', concat, '-c:v', 'copy', '-an', visual]);
       // The visual track already covers every real narration sample. Never use -shortest to hide an early visual cut.
       await this.runFFmpeg(['-y', '-i', visual, '-i', narration.path, '-map', '0:v:0', '-map', '1:a:0', '-c:v', 'copy', '-c:a', 'aac', output]);
-      await this.runFFmpeg(['-v', 'error', '-xerror', '-i', output, '-map', '0:v:0', '-map', '0:a:0', '-f', 'null', '-']);
+      const decode = await this.runFFmpeg(['-v', 'error', '-xerror', '-progress', 'pipe:1', '-i', output,
+        '-map', '0:v:0', '-map', '0:a:0', '-fps_mode', 'passthrough', '-f', 'null', '-']);
+      const actualFrames = Number([...decode.stdout.matchAll(/^frame=\s*(\d+)/gm)].at(-1)?.[1]);
+      if (actualFrames !== plan.totalFrames) throw renderBlocked(['Decoded frame count does not match the approved timeline']);
       const duration = await this.getMediaDuration(output);
       const { stderr } = await this.runFFmpeg(['-i', output, '-af', 'volumedetect', '-vn', '-f', 'null', '-']);
       const video = stderr.match(/Video:.*?\b(\d{3,5})x(\d{3,5})\b[^\n]*?([\d.]+) fps/), peak = stderr.match(/max_volume:\s*([\d.-]+) dB/);
@@ -170,12 +173,13 @@ class ManualShotRenderer {
       const stats = await fs.stat(output), renderSha256 = await fileHash(output);
       return { path: output, fileSize: stats.size, duration, shotCount: shots.length, renderSha256,
         narrationSha256: narration.sha256, timeline: plan.timeline, totalFrames: plan.totalFrames,
-        technicalQC: { decode: true, audioPresent: true, width: 1920, height: 1080, fps: FPS, duration,
+        technicalQC: { decode: true, actualFrames, audioPresent: true, width: 1920, height: 1080, fps: FPS, duration,
           peakDb: peak ? Number(peak[1]) : null, clippingRisk: !peak || Number(peak[1]) >= -0.1,
           frames, technicalOnly: narration.technicalOnly === true, manualReview: null,
           reviewRequired: 'Creator must watch and listen to the actual video; successful decoding does not establish creative quality.' } };
     } catch (error) {
-      await fs.unlink(output).catch(() => {});
+      // The entire UUID directory belongs to this failed render, including any partial frame grabs.
+      await fs.rm(directory, { recursive: true, force: true }).catch(() => {});
       throw error;
     } finally {
       for (const filename of [...chunks, concat, visual]) await fs.unlink(filename).catch(() => {});

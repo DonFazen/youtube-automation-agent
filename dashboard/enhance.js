@@ -293,7 +293,7 @@
     };
     (state?.jobs || []).filter(j => ['failed', 'interrupted'].includes(j.status)).forEach(j => {
       push({
-        key: `job:${j.id}:${j.status}`,
+        key: `job:${j.id}:${j.status}:${j.completed_at || j.updated_at || j.error || ''}`,
         group: 'Needs attention',
         level: 'error',
         title: `Job ${j.status}`,

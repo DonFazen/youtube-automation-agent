@@ -18,7 +18,17 @@ class AutonomousChannelOperator {
     this.activeRuns = new Map();
   }
 
-  async start(strategy) {
+  async admit(operation) {
+    if (this.admitting) throw Object.assign(new Error('An operator run is being registered'), { status: 409 });
+    this.admitting = true;
+    try { return await operation(); }
+    finally { this.admitting = false; }
+  }
+
+  start(strategy) { return this.admit(() => this.registerStart(strategy)); }
+  resume(runId, strategy) { return this.admit(() => this.registerResume(runId, strategy)); }
+
+  async registerStart(strategy) {
     if (!strategy || strategy.status !== 'active') {
       const error = new Error('Save and activate a channel strategy before starting the autonomous operator');
       error.status = 409;
@@ -39,7 +49,7 @@ class AutonomousChannelOperator {
     return run;
   }
 
-  async resume(runId, strategy) {
+  async registerResume(runId, strategy) {
     const run = await this.db.getOperatorRun(runId);
     if (!run) {
       const error = new Error('Operator run not found');

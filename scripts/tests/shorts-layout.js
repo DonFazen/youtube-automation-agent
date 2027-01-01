@@ -11,6 +11,20 @@ module.exports = async function testShortsLayout() {
   service.requireClip = async () => clip;
   const save = input => service.update('prod', 'clip', input);
 
+  for (const title of [null, {}, 123, '🎬'.repeat(101)]) await assert.rejects(save({ title }));
+  assert.equal((await save({title:'🎬'.repeat(100)})).title.length, 200);
+  assert.equal((await save({description:'x'.repeat(4999) + '🎬more'})).description, 'x'.repeat(4999) + '🎬');
+  assert.deepEqual((await save({tags:[{},'Valid',null]})).tags,['Valid']);
+  await assert.rejects(save({publishTime:'2027-02-29T00:00:00Z'}));
+  assert.equal((await save({publishTime:'2028-02-29T02:00:00+02:00'})).publishTime, '2028-02-29T00:00:00.000Z');
+  clip.status = 'rendering';
+  await assert.rejects(save({layout:'crop'}), {status:409});
+  clip.status = 'rendered';
+  const silence = { narrationStatus:'intentional_silence', duration:2 };
+  const speech = { scriptText:'Hello', duration:1 };
+  const cues = service.buildCaptions([silence,speech,silence,speech,silence],8);
+  assert.match(cues, /00:00:02,000 --> 00:00:03,000/);
+  assert.match(cues, /00:00:05,000 --> 00:00:06,000/);
   const renamed = { ...clip, title: 'New title' };
   assert.deepEqual(await save({ title: renamed.title }), renamed);
   assert.deepEqual(await save({ title: renamed.title, layout: 'blur' }), renamed);
@@ -53,8 +67,21 @@ module.exports = async function testShortsLayout() {
         calls.push(args);
         const last = args[args.length - 1];
         if (last.endsWith('.mp4')) await fs.writeFile(last, 'mp4');
+        return { stdout: 'frame=150\n' };
       }
     });
+    const originalRunner = renderService.runFFmpeg;
+    renderService.runFFmpeg = async args => {
+      await originalRunner(args);
+      return { stdout: 'frame=60\n' };
+    };
+    await assert.rejects(renderService.render('prod-silent', 'clip-silent'), /duration mismatch/);
+    renderService.runFFmpeg = originalRunner;
+    calls.length = 0;
+    silentClip.sourceSceneIds.push('missing');
+    await assert.rejects(renderService.render('prod-silent', 'clip-silent'), /Regenerate/);
+    assert.equal(calls.length, 0);
+    silentClip.sourceSceneIds.pop();
     const rendered = await renderService.render('prod-silent', 'clip-silent');
     assert.equal(rendered.status, 'rendered');
     assert.equal(rendered.captionsPath, null);

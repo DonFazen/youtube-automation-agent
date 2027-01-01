@@ -743,6 +743,7 @@ class SystemTest {
           return {
             analytics: {
               simulated: false,
+              trafficSources: { sources: [{ source: 'SEARCH', percentage: 100 }] },
               views: { totalViews: point.views, totalImpressions: point.impressions, averageCTR: point.clicks / point.impressions * 100 },
               watchTime: { totalWatchTime: point.views * 4, averageViewPercentage: 55 },
               engagement: { engagementRate: 4.5 },
@@ -2345,8 +2346,8 @@ class SystemTest {
 
     const thumbnailPath = path.join(directory, 'thumbnail.jpg');
     const videoPath = path.join(directory, 'video.mp4');
-    await fs.writeFile(thumbnailPath, Buffer.from('thumbnail'));
-    await fs.writeFile(videoPath, Buffer.from('video'));
+    await require('sharp')({ create: { width: 32, height: 32, channels: 3, background: 'blue' } }).jpeg().toFile(thumbnailPath);
+    await require('./utils/ffmpeg').runFFmpeg(['-y','-f','lavfi','-i','color=blue:s=64x64:d=0.5','-c:v','libx264',videoPath]);
     const strategy = {
       topic: 'Checkpointed automation',
       contentType: 'Tutorial',

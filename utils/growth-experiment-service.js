@@ -102,6 +102,10 @@ class GrowthExperimentService {
   }
 
   async approve(id, input = {}) {
+    return this.withTransition(id, () => this.approveUnlocked(id, input));
+  }
+
+  async approveUnlocked(id, input) {
     const experiment = await this.requireExperiment(id);
     if (experiment.status !== 'draft') throw this.error('Only a draft experiment can be approved', 409);
     if (input.confirmed !== true) throw this.error('Confirm the complete experiment plan before approval', 409, 'EXPERIMENT_CONFIRMATION_REQUIRED');
@@ -109,6 +113,10 @@ class GrowthExperimentService {
   }
 
   async start(id, input = {}) {
+    return this.withTransition(id, () => this.startUnlocked(id, input));
+  }
+
+  async startUnlocked(id, input) {
     const experiment = await this.requireExperiment(id);
     if (experiment.status !== 'approved' || !experiment.approvedAt) {
       throw this.error('Approve the experiment plan before starting it', 409, 'EXPERIMENT_APPROVAL_REQUIRED');
@@ -140,12 +148,16 @@ class GrowthExperimentService {
   }
 
   async refresh(id, options = {}) {
+    return this.withTransition(id, () => this.refreshUnlocked(id, options));
+  }
+
+  async withTransition(id, perform) {
     if (this.activeRefreshes.has(id)) {
-      throw this.error('This experiment is already refreshing', 409, 'EXPERIMENT_BUSY');
+      throw this.error('Another experiment change is in progress', 409, 'EXPERIMENT_BUSY');
     }
     this.activeRefreshes.add(id);
     try {
-      return await this.refreshUnlocked(id, options);
+      return await perform();
     } finally {
       this.activeRefreshes.delete(id);
     }
@@ -210,6 +222,10 @@ class GrowthExperimentService {
   }
 
   async adoptWinner(id, input = {}) {
+    return this.withTransition(id, () => this.adoptWinnerUnlocked(id, input));
+  }
+
+  async adoptWinnerUnlocked(id, input) {
     const experiment = await this.requireExperiment(id);
     if (experiment.status !== 'awaiting_winner' || !experiment.winningArmId) {
       throw this.error('This experiment has no evidence-backed winner to adopt', 409);
@@ -247,8 +263,12 @@ class GrowthExperimentService {
   }
 
   async cancel(id, input = {}) {
+    return this.withTransition(id, () => this.cancelUnlocked(id, input));
+  }
+
+  async cancelUnlocked(id, input) {
     const experiment = await this.requireExperiment(id);
-    if (!['draft', 'approved', 'running', 'action_required'].includes(experiment.status)) {
+    if (!['draft', 'approved', 'running', 'action_required', 'awaiting_winner'].includes(experiment.status)) {
       throw this.error('This experiment can no longer be cancelled', 409);
     }
     if (input.confirmed !== true) throw this.error('Confirm cancellation before restoring the control packaging', 409, 'EXPERIMENT_CONFIRMATION_REQUIRED');
@@ -267,8 +287,7 @@ class GrowthExperimentService {
     let refreshed = 0;
     let failed = 0;
     for (const experiment of running) {
-      const samples = await this.db.listExperimentSamples(experiment.id, 250);
-      const latest = samples.at(-1);
+      const latest = (await this.db.listExperimentSamples(experiment.id, 1)).at(-1);
       const ageHours = latest ? (this.now().getTime() - new Date(latest.capturedAt).getTime()) / 3600000 : Infinity;
       if (ageHours < 4) continue;
       try {
@@ -313,7 +332,7 @@ class GrowthExperimentService {
     const samples = await this.db.listExperimentSamples(experiment.id, 1000);
     const arms = experiment.arms.map(arm => {
       const armSamples = samples.filter(sample => sample.armId === arm.id);
-      const trafficShift = this.trafficSourceShift(armSamples.at(0)?.trafficSources, armSamples.at(-1)?.trafficSources);
+      const trafficShift = armSamples.length > 1 ? this.trafficSourceShift(armSamples[0].trafficSources, armSamples.at(-1).trafficSources) : null;
       return { ...arm, result: { ...arm.result, trafficSourceShiftPoints: trafficShift } };
     });
     await Promise.all(arms.map(arm => this.db.updateExperimentArm(arm.id, { result: arm.result })));
@@ -346,7 +365,7 @@ class GrowthExperimentService {
     const retentionDrop = control && best.id !== control.id
       ? Number((best.result.averageViewPercentage - control.result.averageViewPercentage).toFixed(2))
       : 0;
-    const trafficShift = Number(best.result.trafficSourceShiftPoints || 0);
+    const trafficShift = best.result.trafficSourceShiftPoints;
     const guardrails = experiment.guardrails || {};
     const retentionLimit = guardrails.maximumRetentionDropPoints === undefined || guardrails.maximumRetentionDropPoints === null
       ? 5
@@ -354,7 +373,7 @@ class GrowthExperimentService {
     const trafficLimit = guardrails.maximumTrafficSourceShiftPoints === undefined || guardrails.maximumTrafficSourceShiftPoints === null
       ? 20
       : Number(guardrails.maximumTrafficSourceShiftPoints);
-    const guardrailsPassed = retentionDrop >= -retentionLimit
+    const guardrailsPassed = arms.every(arm => Number.isFinite(arm.result.trafficSourceShiftPoints)) && retentionDrop >= -retentionLimit
       && trafficShift <= trafficLimit;
     Object.assign(result, {
       zScore: Number(zScore.toFixed(3)),
@@ -410,6 +429,10 @@ class GrowthExperimentService {
   }
 
   trafficSourceShift(start = [], end = []) {
+    const valid = rows => Array.isArray(rows) && rows.length > 0 && rows.every(row =>
+      row?.source && this.metricNumber(row.percentage) !== null && row.percentage >= 0 && row.percentage <= 100)
+      && rows.some(row => Number(row.percentage) > 0);
+    if (!valid(start) || !valid(end)) return null;
     const toMap = sources => new Map((sources || []).map(source => [source.source, Number(source.percentage || 0)]));
     const a = toMap(start);
     const b = toMap(end);
@@ -430,11 +453,17 @@ class GrowthExperimentService {
       !Number.isFinite(value) || value < 0) || rawCtr > 100) {
       throw this.error('Incomplete experiment evidence', 409, 'EXPERIMENT_EVIDENCE_UNAVAILABLE');
     }
-    const ctr = rawCtr;
-    const impressions = Number(report.thumbnailMetrics?.impressions ?? views.totalImpressions ?? 0);
+    const period = report.analytics?.period;
+    const thumbPeriod = report.thumbnailMetrics?.period;
+    if (period && thumbPeriod && (period.startDate !== thumbPeriod.startDate || period.endDate !== thumbPeriod.endDate)) {
+      throw this.error('Experiment reporting periods differ', 409, 'EXPERIMENT_EVIDENCE_UNAVAILABLE');
+    }
+    let ctr = rawCtr;
+    let impressions = Number(report.thumbnailMetrics?.impressions ?? views.totalImpressions ?? 0);
     const dailyRows = Array.isArray(views.dailyData) ? views.dailyData : [];
     let clicks;
     if (dailyRows.length) {
+      impressions = 0;
       clicks = dailyRows.reduce((sum, row) => {
         if (!Array.isArray(row)) {
           throw this.error('Incomplete experiment evidence', 409, 'EXPERIMENT_EVIDENCE_UNAVAILABLE');
@@ -444,8 +473,10 @@ class GrowthExperimentService {
         if (rowImpressions === null || rowImpressions < 0 || rowCtr === null || rowCtr < 0 || rowCtr > 100) {
           throw this.error('Incomplete experiment evidence', 409, 'EXPERIMENT_EVIDENCE_UNAVAILABLE');
         }
+        impressions += rowImpressions;
         return sum + (rowImpressions * rowCtr / 100);
       }, 0);
+      ctr = impressions ? 100 * clicks / impressions : 0;
     } else {
       clicks = impressions * ctr / 100;
     }

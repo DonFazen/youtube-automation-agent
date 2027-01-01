@@ -198,8 +198,8 @@ class DailyAutomation {
 
   async shouldGenerateContentToday() {
     // Check content buffer
-    const upcomingContent = await this.agents.publishing.getUpcomingSchedule(3);
     const bufferDays = parseInt(await this.db.getSetting('content_buffer_days')) || 3;
+    const upcomingContent = await this.agents.publishing.getUpcomingSchedule(bufferDays);
     
     // Check if we have enough content scheduled
     if (upcomingContent.length >= bufferDays) {
@@ -276,30 +276,32 @@ class DailyAutomation {
       // Keep a 30-day catch-up window so new installs can backfill 24-hour and 7-day evidence.
       const recentVideos = await this.getRecentlyPublishedVideos(30);
       
-      let processedCount = 0;
+      let measurementCount = 0, failures = 0;
+      const videos = new Set();
       
       for (const video of recentVideos) {
         try {
           const windows = await this.agents.analytics.getDueMeasurementWindows(video);
           for (const measurementWindow of windows) {
             await this.agents.analytics.analyzeVideoPerformance(video.youtube_id, { measurementWindow });
-            processedCount++;
+            measurementCount++;
+            videos.add(video.youtube_id);
             this.logger.info(`Captured ${measurementWindow} learning evidence for: ${video.title}`);
 
             // Small delay to avoid API rate limits
             await this.sleep(2000);
           }
         } catch (error) {
+          failures++;
           this.logger.error(`Failed to analyze video ${video.youtube_id}:`, error);
         }
       }
 
-      this.logger.success(`Analytics collection completed. Processed ${processedCount} videos`);
-      
-      await this.logAutomationEvent('analytics_collection', 'success', {
-        videosProcessed: processedCount
+      const status = failures ? (measurementCount ? 'partial' : 'error') : 'success';
+      this.logger.info(`Analytics collection: ${videos.size} videos, ${measurementCount} windows, ${failures} failures`);
+      await this.logAutomationEvent('analytics_collection', status, {
+        videosProcessed: videos.size, measurementCount, failures
       });
-
     } catch (error) {
       this.logger.error('Daily analytics collection failed:', error);
       
@@ -359,7 +361,9 @@ class DailyAutomation {
       }
 
       // Optimize publishing times
-      await this.agents.publishing.optimizePublishTimes();
+      if (String(await this.db.getSetting('publish_time_optimization')) === 'true') {
+        await this.agents.publishing.optimizePublishTimes();
+      }
       
       // Generate strategy insights
       const insights = await this.generateWeeklyInsights(weeklyAnalytics);
@@ -452,6 +456,7 @@ class DailyAutomation {
   }
 
   async generateWeeklyInsights(analytics) {
+    if (!analytics.totalVideos) return [];
     const insights = [];
     
     if (analytics.averagePerformanceScore > 80) {
@@ -471,7 +476,7 @@ class DailyAutomation {
     // Get videos published in last 30 days with low performance
     const lowPerformingVideos = await this.db.getAllRows(
       `SELECT ar.* FROM analytics_reports ar
-       JOIN publish_schedule ps ON ar.video_id = ps.id
+       JOIN publish_schedule ps ON ar.video_id = ps.youtube_id
        WHERE ar.performance_score < 50 
        AND ps.published_at > datetime('now', '-30 days')
        LIMIT 5`
@@ -490,8 +495,8 @@ class DailyAutomation {
     
     for (const video of recentVideos) {
       const analyticsData = await this.db.getRow(
-        'SELECT * FROM analytics_reports WHERE video_id = ?',
-        [video.id]
+        'SELECT * FROM analytics_reports WHERE video_id = ? ORDER BY analyzed_at DESC LIMIT 1',
+        [video.youtube_id]
       );
       
       if (analyticsData) {

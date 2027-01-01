@@ -68,7 +68,11 @@ class AnalyticsOptimizationAgent {
             grade: record.performance_grade || 'N/A'
           }
         };
-        this.performanceData.set(normalized.videoId, normalized);
+        const previous = this.performanceData.get(normalized.videoId);
+        if (!normalized.analytics?.simulated && !normalized.simulated &&
+            (!previous || Date.parse(normalized.analyzedAt) > Date.parse(previous.analyzedAt))) {
+          this.performanceData.set(normalized.videoId, normalized);
+        }
       });
       this.logger.info(`Loaded ${this.performanceData.size} historical records`);
     } catch (error) {
@@ -100,7 +104,7 @@ class AnalyticsOptimizationAgent {
         : await this.getAudienceRetention(videoId, period, videoDetails.duration);
       
       // Analyze thumbnail performance
-      const thumbnailMetrics = await this.analyzeThumbnailPerformance(videoId, period);
+      const thumbnailMetrics = await this.analyzeThumbnailPerformance(videoId, analytics.period || period);
       
       // Analyze title and SEO performance
       const seoMetrics = await this.analyzeSEOPerformance(videoDetails, analytics);
@@ -122,7 +126,7 @@ class AnalyticsOptimizationAgent {
       };
       
       // Store in performance data
-      this.performanceData.set(videoId, performanceReport);
+      if (!analytics.simulated) this.performanceData.set(videoId, performanceReport);
       
       // Save to database
       await this.db.saveAnalyticsReport(performanceReport);
@@ -213,7 +217,7 @@ class AnalyticsOptimizationAgent {
         trafficSources: trafficSourcesData,
         devices: deviceData,
         outcomes: outcomeData,
-        engagement: await this.calculateEngagementMetrics(videoId)
+        engagement: await this.calculateEngagementMetrics(videoId, { startDate, endDate })
       };
     } catch (error) {
       this.logger.error(`Failed to get analytics for ${videoId}:`, error);
@@ -263,7 +267,7 @@ class AnalyticsOptimizationAgent {
 
   async getDemographicsAnalytics(videoId, startDate, endDate) {
     try {
-      const [ageResponse, genderResponse] = await Promise.all([
+      const [ageResponse, genderResponse] = await Promise.allSettled([
         this.youtubeAnalytics.reports.query({
           ids: 'channel==MINE',
           startDate,
@@ -282,13 +286,12 @@ class AnalyticsOptimizationAgent {
         })
       ]);
       
-      return {
-        ageGroups: ageResponse.data.rows || [],
-        gender: genderResponse.data.rows || [],
-        primaryAudience: this.identifyPrimaryAudience(ageResponse.data.rows, genderResponse.data.rows)
-      };
-    } catch (error) {
-      return this.getSimulatedDemographics();
+      const ageGroups = ageResponse.value?.data?.rows || [];
+      const gender = genderResponse.value?.data?.rows || [];
+      const primaryAudience = this.identifyPrimaryAudience(ageGroups, gender);
+      return { available: Boolean(primaryAudience), ageGroups, gender, primaryAudience };
+    } catch {
+      return { available: false, ageGroups: [], gender: [], primaryAudience: null };
     }
   }
 
@@ -303,15 +306,15 @@ class AnalyticsOptimizationAgent {
     });
     
     const sources = response.data.rows || [];
-    const totalViews = sources.reduce((sum, row) => sum + row[1], 0);
+    const totalViews = sources.reduce((sum, row) => sum + Number(row[1]), 0);
     
     return {
       sources: sources.map(row => ({
         source: row[0],
         views: row[1],
-        percentage: ((row[1] / totalViews) * 100).toFixed(1)
+        percentage: totalViews > 0 ? ((row[1] / totalViews) * 100).toFixed(1) : null
       })),
-      topSource: sources.length > 0 ? sources[0][0] : 'unknown',
+      topSource: this.largestGroup(sources) || 'unknown',
       organicPercentage: this.calculateOrganicPercentage(sources)
     };
   }
@@ -327,13 +330,13 @@ class AnalyticsOptimizationAgent {
     });
     
     const devices = response.data.rows || [];
-    const totalViews = devices.reduce((sum, row) => sum + row[1], 0);
+    const totalViews = devices.reduce((sum, row) => sum + Number(row[1]), 0);
     
     return {
       devices: devices.map(row => ({
         device: row[0],
         views: row[1],
-        percentage: ((row[1] / totalViews) * 100).toFixed(1)
+        percentage: totalViews > 0 ? ((row[1] / totalViews) * 100).toFixed(1) : null
       })),
       mobilePercentage: this.calculateMobilePercentage(devices)
     };
@@ -353,10 +356,10 @@ class AnalyticsOptimizationAgent {
       query('estimatedRevenue,monetizedPlaybacks,playbackBasedCpm', true)
     ]);
     const subscribers = subscriberResult.status === 'fulfilled'
-      ? subscriberResult.value.data.rows?.[0] || [0, 0]
+      ? subscriberResult.value.data.rows?.[0] ?? null
       : null;
     const revenue = revenueResult.status === 'fulfilled'
-      ? revenueResult.value.data.rows?.[0] || [0, 0, 0]
+      ? revenueResult.value.data.rows?.[0] ?? null
       : null;
     if (!subscribers) this.logger.warn(`Subscriber outcomes unavailable for ${videoId}: ${subscriberResult.reason?.message || 'unknown error'}`);
     if (!revenue) this.logger.info(`Revenue outcomes unavailable for ${videoId}; monetization data will remain unavailable`);
@@ -373,13 +376,22 @@ class AnalyticsOptimizationAgent {
     };
   }
 
-  async calculateEngagementMetrics(videoId) {
-    const videoDetails = await this.getVideoDetails(videoId);
-    const stats = videoDetails.statistics;
-    
-    const views = stats.viewCount || 0;
-    const likes = stats.likeCount || 0;
-    const comments = stats.commentCount || 0;
+  async calculateEngagementMetrics(videoId, period) {
+    let views, likes, comments;
+    if (period) {
+      try {
+        const result = await this.youtubeAnalytics.reports.query({
+          ids: 'channel==MINE', startDate: period.startDate, endDate: period.endDate,
+          metrics: 'views,likes,comments', filters: `video==${videoId}`
+        });
+        const row = result.data.rows?.[0];
+        if (!row || row.length < 3 || !row.slice(0,3).every(Number.isFinite)) return { available: false, engagementRate: null };
+        [views, likes, comments] = row;
+      } catch { return { available: false, engagementRate: null }; }
+    } else {
+      const stats = (await this.getVideoDetails(videoId)).statistics;
+      [views, likes, comments] = [stats.viewCount, stats.likeCount, stats.commentCount].map(value => Number(value || 0));
+    }
     const interactions = likes + comments;
     const engagementRate = views > 0 ? (interactions / views) * 100 : 0;
     const likeRatio = interactions > 0 ? (likes / interactions) * 100 : 0;
@@ -398,7 +410,7 @@ class AnalyticsOptimizationAgent {
     try {
       const response = await this.youtubeAnalytics.reports.query({
         ids: 'channel==MINE',
-        startDate: period?.startDate || new Date(Date.now() - 7 * 24 * 60 * 60 * 1000).toISOString().split('T')[0],
+        startDate: period?.startDate || new Date(Date.now() - 30 * 24 * 60 * 60 * 1000).toISOString().split('T')[0],
         endDate: period?.endDate || new Date().toISOString().split('T')[0],
         metrics: 'impressions,impressionClickThroughRate',
         filters: `video==${videoId}`
@@ -537,7 +549,7 @@ class AnalyticsOptimizationAgent {
         message: 'High audience engagement',
         impact: 'medium'
       });
-    } else if (analytics.engagement.engagementRate < 1) {
+    } else if (Number.isFinite(analytics.engagement.engagementRate) && analytics.engagement.engagementRate < 1) {
       insights.push({
         type: 'warning',
         category: 'engagement',
@@ -560,14 +572,17 @@ class AnalyticsOptimizationAgent {
     maxScore += 30;
     
     // Retention score (25 points max)
-    const retentionScore = (analytics.watchTime.averageViewPercentage / 100) * 25;
+    const retentionScore = Math.max(0, Math.min(25, analytics.watchTime.averageViewPercentage / 4));
     score += retentionScore;
     maxScore += 25;
     
     // Engagement score (25 points max)
-    const engagementScore = Math.min(25, analytics.engagement.engagementRate * 5);
-    score += engagementScore;
-    maxScore += 25;
+    const engagementScore = Number.isFinite(analytics.engagement.engagementRate)
+      ? Math.min(25, analytics.engagement.engagementRate * 5) : null;
+    if (engagementScore !== null) {
+      score += engagementScore;
+      maxScore += 25;
+    }
     
     // CTR score (20 points max)
     const ctrScore = Math.min(20, analytics.views.averageCTR * 2);
@@ -581,7 +596,7 @@ class AnalyticsOptimizationAgent {
       breakdown: {
         views: Math.round(viewsScore),
         retention: Math.round(retentionScore),
-        engagement: Math.round(engagementScore),
+        engagement: engagementScore === null ? null : Math.round(engagementScore),
         ctr: Math.round(ctrScore)
       },
       grade: this.getPerformanceGrade(finalScore)
@@ -758,25 +773,31 @@ class AnalyticsOptimizationAgent {
     };
   }
 
+  largestGroup(rows = []) {
+    const entries = (rows || []).filter(row => row?.[0] && Number.isFinite(row[1]) && row[1] > 0);
+    return entries.sort((a,b) => b[1] - a[1] || String(a[0]).localeCompare(String(b[0])))[0]?.[0] ?? null;
+  }
+
   identifyPrimaryAudience(ageGroups, gender) {
-    const topAge = ageGroups?.[0]?.[0] || '25-34';
-    const topGender = gender?.[0]?.[0] || 'male';
-    return `${topGender}s ${topAge}`;
+    const age = this.largestGroup(ageGroups);
+    const group = this.largestGroup(gender);
+    return [age && `Top age group: ${age}`, group && `Top gender: ${group}`].filter(Boolean).join(' · ') || null;
   }
 
   calculateOrganicPercentage(sources) {
     const organicSources = ['SEARCH', 'YOUTUBE_SEARCH', 'SUGGESTED_VIDEO'];
-    return sources
-      .filter(row => organicSources.includes(row[0]))
-      .reduce((sum, row) => sum + row[1], 0);
+    const total = sources.reduce((sum, row) => sum + Number(row[1]), 0);
+    const organic = sources.filter(row => organicSources.includes(row[0]))
+      .reduce((sum, row) => sum + Number(row[1]), 0);
+    return total > 0 ? 100 * organic / total : 0;
   }
 
   calculateMobilePercentage(devices) {
     const mobileDevices = devices.filter(row => 
       ['MOBILE', 'TABLET'].includes(row[0])
     );
-    const total = devices.reduce((sum, row) => sum + row[1], 0);
-    const mobile = mobileDevices.reduce((sum, row) => sum + row[1], 0);
+    const total = devices.reduce((sum, row) => sum + Number(row[1]), 0);
+    const mobile = mobileDevices.reduce((sum, row) => sum + Number(row[1]), 0);
     
     return total > 0 ? ((mobile / total) * 100).toFixed(1) : '0';
   }
@@ -786,14 +807,14 @@ class AnalyticsOptimizationAgent {
       .filter(report => {
         const reportDate = new Date(report.analyzedAt);
         const cutoffDate = new Date(Date.now() - days * 24 * 60 * 60 * 1000);
-        return reportDate > cutoffDate;
+        return !report.analytics?.simulated && !report.simulated && reportDate > cutoffDate;
       })
       .sort((a, b) => new Date(b.analyzedAt) - new Date(a.analyzedAt));
     
     return {
       totalVideos: recentReports.length,
       averagePerformanceScore: this.calculateAverageScore(recentReports),
-      topPerformers: recentReports.slice(0, 5),
+      topPerformers: [...recentReports].sort((a, b) => b.performance.score - a.performance.score).slice(0, 5),
       insights: this.generateChannelInsights(recentReports)
     };
   }

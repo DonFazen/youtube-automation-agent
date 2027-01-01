@@ -122,6 +122,7 @@ async function manualShotRendererTests() {
       '-an', '-vsync', '0', '-progress', 'pipe:1', '-f', 'null', '-']);
     const frames = [...stdout.matchAll(/^frame=(\d+)/gm)].at(-1);
     assert.equal(Number(frames?.[1]), Math.ceil(narration.duration * 30), 'Decoded frame count must match the planned timeline');
+    assert.equal(output.technicalQC.actualFrames, Number(frames[1]));
     assert.equal(output.shotCount, 5); assert.equal(output.technicalQC.decode, true); assert.equal(output.technicalQC.audioPresent, true);
     assert.equal(output.technicalQC.width, 1920); assert.equal(output.technicalQC.height, 1080); assert.equal(output.technicalQC.fps, 30);
     assert.equal(output.technicalQC.manualReview, null); assert.equal(output.technicalQC.technicalOnly, true); assert.equal(output.technicalQC.clippingRisk, false);

@@ -11,7 +11,7 @@ const ui = {
   pipelineLayout: (() => { try { return localStorage.getItem('yaa_pipeline_layout') || 'list'; } catch (_error) { return 'list'; } })(),
   pipelineSearch: '',
   calendarLayout: (() => { try { return localStorage.getItem('yaa_calendar_layout') || 'agenda'; } catch (_error) { return 'agenda'; } })(),
-  calendarMonth: new Date()
+  calendarMonth: null
 };
 
 const $ = selector => document.querySelector(selector);
@@ -273,6 +273,13 @@ function renderJobs(jobs) {
   if (reset.length) showToast(`Checkpoints changed for ${reset.join(', ')}. Review the reset resume stage before continuing.`, 'error');
 }
 
+function channelDate(value = Date.now()) {
+  const date = new Date(value);
+  if (!Number.isFinite(date.getTime())) return date;
+  const [year, month, day] = calendarDateKey(date, ui.state?.profile?.timezone).split('-').map(Number);
+  return new Date(year, month - 1, day);
+}
+
 function renderSchedule(schedule, selector) {
   const container = $(selector);
   if (!schedule.length) {
@@ -281,7 +288,7 @@ function renderSchedule(schedule, selector) {
   }
   container.innerHTML = schedule.map(item => `
     <div class="timeline-item">
-      <div class="date-chip"><small>${escapeHTML(new Date(item.publish_time).toLocaleDateString(undefined, { month: 'short' }))}</small><strong>${escapeHTML(new Date(item.publish_time).getDate())}</strong></div>
+      <div class="date-chip"><small>${escapeHTML(channelDate(item.publish_time).toLocaleDateString(undefined, { month: 'short' }))}</small><strong>${escapeHTML(channelDate(item.publish_time).getDate() || '–')}</strong></div>
       <div class="timeline-meta"><strong>${escapeHTML(item.title)}</strong><div class="meta-line">${formatDate(item.publish_time)} · ${statusChip(item.status)}</div></div>
       <button class="text-button" data-open-content="${escapeHTML(item.production_id)}">View</button>
     </div>`).join('');
@@ -356,7 +363,7 @@ function renderPipeline(items) {
   }
   if (layout === 'board') {
     const isReview = item => ['needs_review', 'needs_attention'].includes(item.review_status) && item.schedule_status !== 'published';
-    const isScheduled = item => ['approved', 'scheduled'].includes(item.schedule_status || item.review_status) && item.schedule_status !== 'published' && !isReview(item);
+    const isScheduled = item => item.schedule_status === 'scheduled' && !isReview(item);
     const isPublished = item => item.schedule_status === 'published';
     const columns = [
       ['Needs review', filtered.filter(isReview)],
@@ -416,7 +423,7 @@ function renderCalendar(schedule) {
   if (navEl) navEl.classList.toggle('hidden', layout !== 'month');
   if (!gridEl || layout !== 'month') return;
 
-  const anchor = ui.calendarMonth instanceof Date && !Number.isNaN(ui.calendarMonth.getTime()) ? ui.calendarMonth : new Date();
+  const anchor = ui.calendarMonth instanceof Date && !Number.isNaN(ui.calendarMonth.getTime()) ? ui.calendarMonth : channelDate();
   const year = anchor.getFullYear();
   const month = anchor.getMonth();
   const labelEl = $('#calendar-month-label');
@@ -622,17 +629,23 @@ function renderGrowthExperiments(summary = {}) {
   const candidates = Array.isArray(summary.candidates) ? summary.candidates : [];
   const candidate = $('#experiment-candidate');
   const create = $('#experiment-create-button');
+  const previousCandidate = candidate.value;
   candidate.innerHTML = candidates.length
     ? candidates.map(item => `<option value="${escapeHTML(item.productionId)}">${escapeHTML(item.title || item.productionId)}</option>`).join('')
     : '<option value="">No eligible published variants</option>';
+  if (previousCandidate) candidate.value = previousCandidate;
   candidate.disabled = !candidates.length;
-  create.disabled = !candidates.length;
+  create.disabled = !candidate.value;
+  candidate.onchange = () => { create.disabled = !candidate.value; };
   $('#experiment-status').textContent = `${Number(summary.activeCount || 0)} running · ${Number(summary.awaitingDecisionCount || 0)} decision${Number(summary.awaitingDecisionCount || 0) === 1 ? '' : 's'}`;
   $('#experiment-policy').textContent = summary.evidencePolicy || 'Only real YouTube evidence advances controlled tests.';
 
   $('#growth-experiments').innerHTML = experiments.length ? experiments.map(experiment => {
     const winner = experiment.arms?.find(arm => arm.id === experiment.winningArmId);
     const actions = [];
+    if (['draft','approved','awaiting_winner'].includes(experiment.status)) {
+      actions.push(`<button class="text-button" data-experiment-action="cancel" data-experiment-id="${escapeHTML(experiment.id)}">${experiment.status === 'awaiting_winner' ? 'Keep control' : 'Cancel plan'}</button>`);
+    }
     if (experiment.status === 'draft') actions.push(`<button class="text-button approve" data-experiment-action="approve" data-experiment-id="${escapeHTML(experiment.id)}">Approve plan</button>`);
     if (experiment.status === 'approved') actions.push(`<button class="button primary small" data-experiment-action="start" data-experiment-id="${escapeHTML(experiment.id)}">Start live test</button>`);
     if (experiment.status === 'running') {
@@ -647,7 +660,7 @@ function renderGrowthExperiments(summary = {}) {
       return `<div class="experiment-arm ${active ? 'active' : ''} ${arm.id === experiment.winningArmId ? 'winner' : ''}">
         <div><strong>${escapeHTML(arm.label)}</strong>${arm.isControl ? '<small>Control</small>' : ''}</div>
         <span>${escapeHTML(arm.title)}</span>
-        <div class="experiment-arm-metrics"><b>${Number(result.ctr || 0).toFixed(2)}% CTR</b><small>${Number(result.impressions || 0).toLocaleString()} impressions</small></div>
+        <div class="experiment-arm-metrics"><b>${Number.isFinite(result.ctr) && result.impressions > 0 ? result.ctr.toFixed(2) + '% CTR' : 'No CTR data'}</b><small>${Number(result.impressions || 0).toLocaleString()} impressions</small></div>
       </div>`;
     }).join('');
     return `<article class="growth-experiment-card">
@@ -908,7 +921,7 @@ function renderOperator(strategy, runs, system) {
     constraints: strategy.constraints
   } : {};
   for (const [name, value] of Object.entries(mapping)) {
-    if (form.elements[name] && document.activeElement !== form.elements[name]) form.elements[name].value = value ?? '';
+    if (!form.dataset.edited && form.elements[name] && document.activeElement !== form.elements[name]) form.elements[name].value = value ?? '';
   }
 
   const strategyStatus = strategy?.status || 'not_configured';
@@ -1281,12 +1294,12 @@ function renderShortsStudio(item) {
           : `<div class="short-placeholder"><strong>9:16</strong><span>${escapeHTML(label(clip.layout))} layout</span></div>`}</div>
         <div class="short-editor">
           <div class="scene-status-row">${statusChip(clip.status)}<span>${Number(clip.duration || 0).toFixed(0)}s</span><span>${escapeHTML((clip.sourceSceneLabels || []).join(' + '))}</span></div>
-          <label><span>Short title</span><input data-short-field="title" maxlength="100" value="${escapeHTML(clip.title)}" ${locked ? 'disabled' : ''}></label>
+          <label><span>Short title</span><input data-short-field="title" value="${escapeHTML(clip.title)}" ${locked ? 'disabled' : ''}></label>
           <label><span>Description and parent-video CTA</span><textarea data-short-field="description" rows="3" maxlength="5000" ${locked ? 'disabled' : ''}>${escapeHTML(clip.description)}</textarea></label>
           <label><span>Tags</span><input data-short-field="tags" value="${escapeHTML((clip.tags || []).join(', '))}" ${locked ? 'disabled' : ''}></label>
           <div class="form-grid two">
             <label><span>Vertical layout</span><select data-short-field="layout" ${locked ? 'disabled' : ''}><option value="blur" ${clip.layout === 'blur' ? 'selected' : ''}>Blurred canvas</option><option value="crop" ${clip.layout === 'crop' ? 'selected' : ''}>Center crop</option><option value="stacked" ${clip.layout === 'stacked' ? 'selected' : ''}>Stacked focus</option></select></label>
-            <label><span>Publish time</span><input data-short-field="publishTime" type="datetime-local" value="${toLocalInput(clip.publishTime)}" ${locked ? 'disabled' : ''}></label>
+            <label><span>Publish time</span><input data-short-field="publishTime" data-original="${escapeHTML(clip.publishTime || '')}" type="datetime-local" value="${toLocalInput(clip.publishTime)}" ${locked ? 'disabled' : ''}></label>
             <label><span>Privacy</span><select data-short-field="privacyStatus" ${locked ? 'disabled' : ''}><option value="private" ${clip.privacyStatus === 'private' ? 'selected' : ''}>Private</option><option value="unlisted" ${clip.privacyStatus === 'unlisted' ? 'selected' : ''}>Unlisted</option><option value="public" ${clip.privacyStatus === 'public' ? 'selected' : ''}>Public</option></select></label>
           </div>
           <p class="short-rationale">${escapeHTML(clip.rationale || '')}${clip.error ? `<br><span class="danger-text">${escapeHTML(clip.error)}</span>` : ''}</p>
@@ -1409,7 +1422,10 @@ function sceneFormData(card) {
 }
 
 function shortFormData(card) {
-  const publishTime = card.querySelector('[data-short-field="publishTime"]')?.value;
+  const field = card.querySelector('[data-short-field="publishTime"]');
+  if (field && !field.value) throw new Error('Choose a Short publish time before saving or approving.');
+  const publishTime = field?.value === toLocalInput(field?.dataset.original)
+    ? field.dataset.original : field?.value;
   return {
     title: card.querySelector('[data-short-field="title"]')?.value,
     description: card.querySelector('[data-short-field="description"]')?.value,
@@ -2025,7 +2041,7 @@ $$('[data-calendar-layout]').forEach(btn => {
 $$('[data-month-step]').forEach(btn => {
   btn.addEventListener('click', () => {
     const step = Number(btn.dataset.monthStep) || 0;
-    const base = ui.calendarMonth instanceof Date ? ui.calendarMonth : new Date();
+    const base = ui.calendarMonth instanceof Date ? ui.calendarMonth : channelDate();
     ui.calendarMonth = new Date(base.getFullYear(), base.getMonth() + step, 1);
     renderCalendar(ui.state?.schedule || []);
   });
@@ -2083,14 +2099,39 @@ function strategyFormData(status = ui.state?.channelStrategy?.status || 'draft')
   };
 }
 
+const strategyEditor = $('#strategy-form');
+const discardStrategy = $('#discard-strategy');
+let strategyRevision = 0;
+function trackStrategyEdit() {
+  strategyEditor.dataset.edited = String(++strategyRevision);
+  discardStrategy.hidden = false;
+}
+for (const eventName of ['input', 'change']) strategyEditor.addEventListener(eventName, trackStrategyEdit);
+function clearStrategyEdit() {
+  delete strategyEditor.dataset.edited;
+  discardStrategy.hidden = true;
+}
+discardStrategy.addEventListener('click', () => {
+  clearStrategyEdit();
+  strategyEditor.reset();
+  if (ui.state) renderOperator(ui.state.channelStrategy, ui.state.operatorRuns || [], ui.state.system);
+});
+async function saveStrategy(url, method, data, message) {
+  const revision = strategyRevision;
+  try {
+    await mutate(url, method, data, message);
+    if (strategyRevision === revision) clearStrategyEdit();
+  } catch { /* mutate reports the error. Keep edits for retry. */ }
+}
+
 $('#strategy-form').addEventListener('submit', async event => {
   event.preventDefault();
-  await mutate('/api/operator/strategy', 'PUT', strategyFormData(), 'Channel strategy saved.').catch(() => {});
+  await saveStrategy('/api/operator/strategy', 'PUT', strategyFormData(), 'Channel strategy saved.');
 });
 
 $('#activate-operator-button').addEventListener('click', async () => {
   if (!$('#strategy-form').reportValidity()) return;
-  await mutate('/api/operator/start', 'POST', strategyFormData('active'), 'Autonomous operator started.').catch(() => {});
+  await saveStrategy('/api/operator/start', 'POST', strategyFormData('active'), 'Autonomous operator started.');
 });
 
 $('#pause-operator-button').addEventListener('click', async () => {

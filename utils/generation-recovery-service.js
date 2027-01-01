@@ -1,5 +1,8 @@
 const fs = require('fs').promises;
 
+const { runFFmpeg } = require('./ffmpeg');
+const sharp = require('sharp');
+
 const GENERATION_STAGES = [
   'strategy',
   'script',
@@ -92,20 +95,30 @@ class GenerationRecoveryService {
     if (stage === 'seo') return text(artifact.title) && text(artifact.description) && Array.isArray(artifact.tags) && artifact.tags.every(text);
     if (stage === 'production') {
       const finalVideo = artifact.assets?.finalVideo;
-      return Boolean(artifact.id && finalVideo?.path && await this.pathExists(finalVideo.path));
+      return Boolean(artifact.id && finalVideo?.path && await this.readableVideo(finalVideo.path));
     }
-    if (stage === 'quality_review') return text(artifact.contentId) && text(artifact.reviewStatus);
+    if (stage === 'quality_review') return text(artifact.contentId) && ['needs_review', 'approved', 'needs_attention'].includes(artifact.reviewStatus);
     return false;
   }
 
   async validatePathArtifact(filePath) {
-    return Boolean(filePath && await this.pathExists(filePath));
+    try {
+      if (typeof filePath !== 'string' || !(await fs.stat(filePath)).isFile()) return false;
+      const image = sharp(filePath, { failOn: 'warning' });
+      const { format } = await image.metadata();
+      if (!['png', 'jpeg', 'webp', 'avif', 'heif', 'gif'].includes(format)) return false;
+      await image.resize(1, 1).raw().toBuffer();
+      return true;
+    } catch { return false; }
   }
 
-  async pathExists(filePath) {
+  async readableVideo(filePath) {
     try {
-      const stat = await fs.stat(filePath);
-      return stat.isFile() && stat.size > 0;
+      if (typeof filePath !== 'string' || !(await fs.stat(filePath)).isFile()) return false;
+      // Require a decoded, non-cover-art frame. Audio and a filename alone prove nothing.
+      const { stdout } = await runFFmpeg(['-nostdin', '-v', 'error', '-xerror', '-protocol_whitelist', 'file',
+        '-f', 'mov', '-i', filePath, '-map', '0:V:0', '-frames:v', '1', '-f', 'framecrc', '-']);
+      return /^0,/m.test(stdout);
     } catch (_error) {
       return false;
     }

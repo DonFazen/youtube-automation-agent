@@ -553,6 +553,41 @@ async function checkEditingSafety(browser, origin) {
       window.renderJobs(jobs);
     });
     assert.equal(await page.inputValue('[data-resume-stage-for="job8"]'), 'seo');
+    const proof = await page.evaluate(() => {
+      const form = document.querySelector('#strategy-form');
+      const original = { objective: 'old', audience: 'previous' };
+      window.renderOperator(original, [], {});
+      form.elements.objective.value = 'new';
+      form.elements.objective.dispatchEvent(new window.Event('input', { bubbles: true }));
+      form.elements.audience.value = 'edited';
+      window.renderOperator(original, [], {});
+      const edits = [form.elements.objective.value, form.elements.audience.value];
+      document.querySelector('#discard-strategy').click();
+      window.renderOperator(original, [], {});
+      const candidates = [{productionId:'p1'}, {productionId:'p2'}];
+      window.renderGrowthExperiments({ candidates });
+      const picker = document.querySelector('#experiment-candidate');
+      picker.value = 'p2';
+      window.renderGrowthExperiments({ candidates, experiments: [{id:'plan', status:'draft', arms:[{id:'control'}]}] });
+      const text = document.querySelector('#growth-experiments').textContent;
+      const card = document.createElement('div');
+      card.innerHTML = '<input type="datetime-local" data-short-field="publishTime">';
+      const date = card.firstChild;
+      date.dataset.original = '2032-07-01T04:07:53.623Z';
+      date.value = window.toLocalInput(date.dataset.original);
+      const exactTime = window.shortFormData(card).publishTime;
+      date.value = '';
+      let rejected = false;
+      try { window.shortFormData(card); } catch { rejected = true; }
+      return { edits, restored:form.elements.objective.value, selected:picker.value, text, exactTime, rejected };
+    });
+    assert.deepEqual(proof.edits, ['new','edited']);
+    assert.equal(proof.restored, 'old');
+    assert.equal(proof.selected,'p2');
+    assert.match(proof.text, /No CTR data/);
+    assert.match(proof.text, /Cancel plan/);
+    assert.equal(proof.exactTime,'2032-07-01T04:07:53.623Z');
+    assert.ok(proof.rejected);
   } finally { await page.close(); }
 }
 

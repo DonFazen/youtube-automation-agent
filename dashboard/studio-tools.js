@@ -2052,7 +2052,10 @@
     if (!panel) return;
     const audioAssets = state.audio.choices || [];
     const previous = $('#studio-audio-el');
-    if (previous && previous.getAttribute('src') === state.audio.url) state.audio.currentTime = previous.currentTime;
+    const sameTrack = previous && previous.getAttribute('src') === state.audio.url;
+    const playing = sameTrack && !previous.paused && !previous.ended;
+    if (sameTrack && previous.readyState) state.audio.currentTime = previous.currentTime;
+    if (playing) previous.pause();
     const subsLoaded = isSubsLoaded();
     const issues = subsLoaded ? validateLocalCues(state.subs.cues) : [];
     const errors = issues.filter(i => i.severity === 'error');
@@ -2142,10 +2145,12 @@
     const wfCanvas = $('#studio-waveform');
     drawWaveform(wfCanvas, state.audio.peaks, state.audio.duration ? state.audio.currentTime / state.audio.duration : 0);
 
-    if (state.audio.url && state.audio.currentTime > 0) {
+    if (state.audio.url && (state.audio.currentTime > 0 || playing)) {
       const position = state.audio.currentTime;
       audioEl.addEventListener('loadedmetadata', () => {
-        if (audioEl.isConnected) audioEl.currentTime = Math.min(position, audioEl.duration || position);
+        if (!audioEl.isConnected) return;
+        audioEl.currentTime = Math.min(position, audioEl.duration || position);
+        if (playing) audioEl.play().catch(() => showToast('Press play to resume audio.', 'warning'));
       }, { once: true });
     }
     audioEl.playbackRate = state.audio.rate;
