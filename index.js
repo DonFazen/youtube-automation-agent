@@ -1470,7 +1470,8 @@ class YouTubeAutomationAgent {
          WHERE source = 'autonomous_operator' AND status = 'completed'
          AND created_at >= datetime('now', '-7 days')`
       );
-      const remaining = Math.max(1, strategy.cadence_per_week - Number(weeklyOutput?.count || 0));
+      const remaining = strategy.cadence_per_week - Number(weeklyOutput?.count || 0);
+      if (remaining <= 0) return null;
       return this.autonomous.start({
         ...strategy,
         videos_per_run: Math.min(strategy.videos_per_run, remaining)
