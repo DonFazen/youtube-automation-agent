@@ -180,3 +180,36 @@ curl -X POST http://localhost:3456/api/content/:contentId/approve \
 | POST | `/api/engagement/:videoId/draft-replies` | Draft suggested replies |
 | PATCH | `/api/engagement/replies/:draftId` | Edit a draft reply |
 | POST | `/api/engagement/replies/:draftId/approve` | Approve and post a reply |
+
+### Creator Tools
+
+These local routes use the prefix `/api/studio`. Successful responses contain `success` and `result` except file downloads. Send JSON for metadata, raw bytes for uploads and the configured `x-api-key` header for protected writes. A draft is separate from an approved script.
+
+| Method | Path after the prefix | Purpose |
+| --- | --- | --- |
+| GET | `/capabilities`, `/projects` | Local feature availability and project choices |
+| GET, POST | `/projects/:id/scripts` | Latest 100 revisions and most recent approval, or append with `baseRevision` |
+| POST | `/projects/:id/scripts/restore` | Create a new draft from `revision` |
+| GET, PUT, DELETE | `/drafts/:scope` | Read, save with `expectedRevision` or discard a recovery draft. Use 1–120 characters. |
+| GET, PUT | `/projects/:id/subtitles` | Read or save with `baseRevision` and either `cues` or UTF-8 `rawText` |
+| GET | `/assets` | Filter by `kind`, `favorite` and `search`. Page with `limit` and `offset`. |
+| POST | `/assets/upload` | Send raw bytes with `x-asset-kind` and an encoded `x-file-name` |
+| PATCH, DELETE | `/assets/:assetId` | Edit metadata or delete unlinked media |
+| POST | `/assets/:assetId/reuse` | Link a production by `productionId` |
+| GET | `/assets/:assetId/file`, `/assets/:assetId/waveform` | Read media or its decoded peaks |
+| GET, POST | `/thumbnails` | List by `productionId` or save a design with revision checks |
+| POST | `/thumbnails/:id/export` | Export bytes against an existing design |
+| GET, POST | `/exports` | Review file availability or create a local export |
+| GET | `/exports/:exportId/download` | Download an intact, size-checked file |
+
+For example, PUT the following JSON to `/api/studio/projects/local_workspace/subtitles` only in an empty practice workspace. Read the current document first. An explicit empty `cues` array clears the transcript. Malformed imports fail without saving.
+
+```json
+{
+  "baseRevision": 0,
+  "language": "en",
+  "cues": [{ "id": "opening", "start": 0, "end": 2.5, "text": "The first train arrives." }]
+}
+```
+
+Treat 400 as invalid input, 404 as missing media or project data, 409 as a conflict, 413 as an oversized request and 415 as unsupported media. Keep local edits until you have checked a successful response. For a revision conflict, read the current version and compare changes before retrying.
