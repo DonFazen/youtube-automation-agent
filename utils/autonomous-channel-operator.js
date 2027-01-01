@@ -172,6 +172,7 @@ class AutonomousChannelOperator {
         });
       }
 
+      await this.assertNotCancelled(runId);
       const completed = generatedJobs.filter(job => job.status === 'completed');
       const needsReview = completed.filter(job => ['needs_review', 'needs_attention'].includes(job.reviewStatus));
       const failed = generatedJobs.filter(job => job.status !== 'completed');
