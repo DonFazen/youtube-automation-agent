@@ -42,9 +42,17 @@ async function checkGuide() {
     await page.keyboard.press('Escape');
     assert.equal(await page.inputValue('#search'),'');
     await page.fill('#search', 'absent-example-1234');
+    // The old navigation event may arrive after a new filter is applied.
+    await page.evaluate(() => window.dispatchEvent(new window.HashChangeEvent('hashchange')));
+    assert.equal(await page.inputValue('#search'), 'absent-example-1234');
     assert.equal(await page.locator('section:visible').count(), 0);
     await page.click('#clear-search');
     assert.equal(await page.evaluate(()=>document.activeElement.id),'search');
+    const destination = await page.locator('nav a:not([href="#manual-flow"])').first().getAttribute('href');
+    await page.fill('#search', 'absent-example-1234');
+    await page.evaluate(hash => { window.location.hash = hash; }, destination);
+    await page.locator(destination).waitFor({ state: 'visible' });
+    assert.equal(await page.inputValue('#search'), '');
     await page.fill('#search','captions');
     await page.press('#search','Escape');
     assert.equal(await page.locator('section:visible').count(), await nav.count());

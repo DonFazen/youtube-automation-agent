@@ -22,7 +22,10 @@ const pages = Array.from(document.querySelectorAll('nav a'), link => {
   return { link, section, text: section.textContent.toLowerCase() };
 });
 const clearSearch = document.querySelector('#clear-search');
+// A delayed hashchange must not undo a search entered at its destination.
+let filteredAtHash = null;
 function filter() {
+  filteredAtHash = location.hash;
   clearSearch.hidden = !search.value;
   const terms = search.value.toLowerCase().trim().split(/\s+/);
   let count = 0;
@@ -61,7 +64,11 @@ document.addEventListener('keydown', event => {
 function highlight() {
   for (const { link, section } of pages) {
     if (link.hash === location.hash) {
-      if (section.hidden) { search.value = ''; filter(); section.scrollIntoView(); }
+      if (section.hidden && filteredAtHash !== link.hash) {
+        search.value = '';
+        filter();
+        section.scrollIntoView();
+      }
       link.setAttribute('aria-current', 'location');
     } else link.removeAttribute('aria-current');
   }
