@@ -1,5 +1,5 @@
 /* global timeAgo, renderNotifications, ui, formatDate */
-/* global refreshDashboard, innerWidth, renderActivation */
+/* global refreshDashboard, innerWidth, renderActivation, renderJobs */
 // Run against a local Setup Mode server. Only read requests to that server are allowed.
 const assert = require('node:assert/strict');
 const { chromium } = require('playwright');
@@ -80,6 +80,34 @@ async function checkNavigation() {
       assert.equal(await page.evaluate(() => document.activeElement?.dataset?.view), 'engagement');
       assert.deepEqual(await ariaState(), { count: 1, views: ['engagement'], active: ['engagement'] });
       await page.evaluate(() => document.activeElement?.blur());
+      // Simulate polls synchronously so the real refresh timer can't interleave.
+      const recovery = await page.evaluate(() => {
+        const first = { id: 'first', status: 'failed', checkpoints: [] };
+        const second = { id: 'second', status: 'interrupted', checkpoints: [
+          { stage: 'strategy', status: 'completed' }, { stage: 'script', status: 'completed' }
+        ] };
+        const select = id => document.querySelector(`[data-resume-stage-for="${id}"]`);
+        const values = () => [select('first').value, select('second').value];
+        renderJobs([first, second]);
+        for (const [id, stage] of [['first', 'production'], ['second', 'seo']]) {
+          select(id).value = stage;
+          select(id).dispatchEvent(new window.Event('change', { bubbles: true }));
+        }
+        renderJobs([{ ...second, checkpoints: [...second.checkpoints].reverse() }, first]);
+        renderJobs([first, second]);
+        const preserved = values();
+        second.checkpoints.pop();
+        renderJobs([first, second]);
+        const changed = values();
+        const warning = document.querySelector('#toast').textContent;
+        renderJobs([]);
+        renderJobs([first, second]);
+        return { preserved, changed, warning, fresh: values() };
+      });
+      assert.deepEqual(recovery.preserved, ['production', 'seo']);
+      assert.deepEqual(recovery.changed, ['production', 'script']);
+      assert.match(recovery.warning, /checkpoints changed/i);
+      assert.deepEqual(recovery.fresh, ['strategy', 'script']);
       assert.deepEqual(errors, []);
       await page.close();
       console.log(width + 'px: ' + views.length + ' views, history and refresh passed');
