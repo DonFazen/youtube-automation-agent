@@ -385,7 +385,7 @@ class YouTubeAutomationAgent {
     }
     if (!/^[A-Z]{3}$/.test(outcomeCurrency)) throw new Error('outcomeCurrency must be a three-letter currency code');
     const optionalNumber = (key, fallback, min, max) => {
-      const raw = body[key] ?? fallback;
+      const raw = body[key] === undefined ? fallback : body[key];
       if (raw === undefined || raw === null || raw === '') return null;
       const value = numeric(key, raw);
       if (!Number.isFinite(value) || value < min || value > max) {
