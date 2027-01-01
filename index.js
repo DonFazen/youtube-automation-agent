@@ -257,10 +257,14 @@ class YouTubeAutomationAgent {
       return { valid: false, status: 400, error: 'Request body must be a JSON object' };
     }
 
+    if (body.length != null && typeof body.length !== 'string') {
+      return { valid: false, status: 400, error: 'length must be short, medium, or long' };
+    }
+
     const value = {
       topic: null,
       style: null,
-      length: typeof body.length === 'string' ? body.length.toLowerCase() : 'medium',
+      length: (body.length ?? 'medium').toLowerCase(),
       strategyContext: null
     };
 
