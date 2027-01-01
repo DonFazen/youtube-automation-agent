@@ -5,6 +5,7 @@ on:
     branches: [master]
     paths:
       - 'scripts/growth/criticality.js'
+      - 'scripts/growth/openssf/**'
       - 'scripts/tests/criticality.test.js'
       - '.github/workflows/manual-verification.yml'
   workflow_dispatch:
@@ -56,8 +57,8 @@ jobs:
           node-version: 24
       - name: Test pagination and scoring invariants
         run: node --test scripts/tests/criticality.test.js
-      - name: Install the versioned OpenSSF tool
-        run: go install github.com/ossf/criticality_score/v2/cmd/criticality_score@v2.0.4
+      - name: Test and build the OpenSSF CLI with cursor pagination
+        run: bash scripts/growth/openssf/build.sh "$RUNNER_TEMP/criticality_score"
       - name: Collect public GitHub signals without Google Cloud
         env:
           GITHUB_TOKEN: ${{ github.token }}
@@ -65,8 +66,9 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          "$(go env GOPATH)/bin/criticality_score" -depsdev-disable "$TARGET" > "$RUNNER_TEMP/collector.txt"
-      - name: Verify and report criticality across all GitHub pages
+          "$RUNNER_TEMP/criticality_score" -depsdev-disable "$TARGET" > "$RUNNER_TEMP/collector.txt"
+          grep -E '^(legacy\.(updated_issues_count|closed_issues_count|issue_comment_frequency)|default_score): ' "$RUNNER_TEMP/collector.txt"
+      - name: Cross-check activity and publish the collector output
         id: report
         env:
           GH_TOKEN: ${{ github.token }}
@@ -77,4 +79,4 @@ jobs:
       - name: Show repository result
         env:
           RESULT: ${{ steps.report.outputs.repository_score }}
-        run: echo "::notice title=Repository criticality (paginated GitHub activity)::$RESULT"
+        run: echo "::notice title=OpenSSF default score (local pagination fix)::$RESULT"

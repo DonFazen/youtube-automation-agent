@@ -125,3 +125,26 @@ test('zero activity stays zero and an unsupported higher raw count cannot inflat
   assert.match(result.outputs,/^repository_score=0\.34455\n/);
   assert.doesNotMatch(result.markdown,/next page without a last page/);
 });
+
+test('live report forwards the collector default_score unchanged and refuses missing activity', () => {
+  const { collectorReport } = require('../growth/criticality');
+  const since = '2026-10-03T12:24:56Z';
+  const counts = { updated: 489, closed: 488, comments: 354, frequency: 0.72 };
+  const raw = [
+    'legacy.created_since: 16', 'legacy.updated_since: 0', 'legacy.contributor_count: 39',
+    'legacy.org_count: 4', 'legacy.commit_frequency: 8.35', 'legacy.recent_release_count: 2',
+    'legacy.updated_issues_count: 489', 'legacy.closed_issues_count: 488',
+    'legacy.issue_comment_frequency: 0.72', 'legacy.github_mention_count: 0', 'default_score: 0.43249'
+  ].join('\n');
+  const result = collectorReport(raw, counts, since);
+  assert.equal(result.outputs, 'repository_score=0.43249\nraw_collector_score=0.43249\n');
+  assert.match(result.markdown, /354 conversation comments/);
+  // A change in the upstream result must be visible, even with the same activity.
+  assert.equal(collectorReport(raw.replace('0.43249','0.39990'), counts, since).outputs,
+    'repository_score=0.39990\nraw_collector_score=0.39990\n');
+  for (const value of ['489', '488', '0.72']) {
+    assert.throws(() => collectorReport(raw.replace(': '+value, ': 0'), counts, since), /Collector mismatch/);
+  }
+  assert.throws(() => collectorReport(raw.replace('0.43249','1.30000'), counts, since), /Invalid OpenSSF/);
+  assert.throws(() => collectorReport(raw + '\ndefault_score: 0.40000', counts, since), /Duplicate/);
+});

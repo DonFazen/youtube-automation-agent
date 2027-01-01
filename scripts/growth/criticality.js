@@ -35,7 +35,7 @@ function activity(issues, comments) {
 }
 
 // Keep the dependency-free estimate for offline checks against v2.0.4.
-// The live workflow also runs OpenSSF's own scorer with its embedded defaults.
+// This comparison is for historical reports only. CI reads the CLI default_score directly.
 const config = [
   ['created_since', 120, 1], ['updated_since', 120, 1],
   ['contributor_count', 5000, 2], ['org_count', 10, 1],
@@ -134,13 +134,6 @@ function pageLinks(headers) {
   return { next: /;\s*rel="next"/i.test(links), last: /;\s*rel="last"/i.test(links) };
 }
 
-function probe(endpoint) {
-  const headers = execFileSync('gh', ['api', '--include', '--silent', endpoint], {
-    encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe']
-  });
-  return pageLinks(headers);
-}
-
 function collect(repo, since, fetchRows = rows) {
   if (!/^[\w.-]+\/[\w.-]+$/.test(repo)) throw Error('Set GITHUB_REPOSITORY to owner/repo');
   const endpoint = 'repos/' + repo + '/issues';
@@ -148,8 +141,7 @@ function collect(repo, since, fetchRows = rows) {
   return activity(fetchRows(endpoint + '?state=all&' + query), fetchRows(endpoint + '/comments?' + query));
 }
 
-// Keep externally collected values available for diagnosis. Only promote a
-// repository result after the pinned OpenSSF scorer validates both rows.
+// Historical comparison for collector output from before the pagination fix.
 function verifiedReport(raw, counts, since, links, run) {
   const fields = parseSignals(raw);
   const result = rescore(raw, counts, run);
@@ -190,6 +182,42 @@ function verifiedReport(raw, counts, since, links, run) {
   };
 }
 
+// The live command treats GitHub CLI as an independent cross-check only.
+// Never replace a collector signal or substitute a recalculated score here.
+function collectorReport(raw, counts, since) {
+  const fields = parseSignals(raw);
+  const keys = [
+    ['Updated issues and PRs', 'updated_issues_count', counts.updated],
+    ['Closed among those records', 'closed_issues_count', counts.closed],
+    ['Conversation comments per record', 'issue_comment_frequency', counts.frequency]
+  ];
+  for (const [, key, actual] of keys) {
+    const value = fields['legacy.' + key];
+    if (value !== actual) {
+      throw Error(`Collector mismatch for ${key}. OpenSSF returned ${value}, GitHub returned ${actual}. Check for changes during the run and retry.`);
+    }
+  }
+  const score = raw.match(/^default_score:[ \t]+([01]\.\d{5})[ \t]*\r?$/m)?.[1];
+  if (!score || Number(score) > 1) throw Error('Invalid OpenSSF default_score');
+  const lines = [
+    '## OpenSSF Criticality Score · ' + score,
+    '',
+    'Local build of v2.0.4 with GitHub pagination fixed. This is the CLI default_score with upstream weights and deps.dev disabled.',
+    '',
+    'Signal | OpenSSF collector | GitHub verification',
+    '--- | ---: | ---:',
+    ...keys.map(([title,key,value]) => [title, fields['legacy.' + key], value].join(' | ')),
+    '',
+    counts.comments + ' conversation comments found across all pages. The 90-day verification window starts at ' + since + ' (UTC).',
+    '',
+    'External services that use other builds may return different scores.',
+    '', '<details><summary>Direct CLI output</summary>', '', '```',
+    ...columns.map(key => key + ': ' + fields[key]), 'default_score: ' + score,
+    '```', '</details>'
+  ];
+  return { markdown: lines.join('\n'), outputs: 'repository_score=' + score + '\nraw_collector_score=' + score + '\n' };
+}
+
 if (require.main === module) {
   const since = new Date(Date.now() - 90 * 86400000).toISOString().split('.')[0] + 'Z';
   const repo = process.env.GITHUB_REPOSITORY;
@@ -199,11 +227,7 @@ if (require.main === module) {
   const counts = collect(repo, since);
   if (verify) {
     const raw = fs.readFileSync(file, 'utf8');
-    const endpoint = 'repos/' + repo + '/issues';
-    const links = [['Issues and PRs', '?state=all&'], ['Comments', '/comments?']].map(([name,path]) => ({
-      name, ...probe(endpoint + path + 'since=' + since + '&per_page=1')
-    }));
-    const report = verifiedReport(raw, counts, since, links);
+    const report = collectorReport(raw, counts, since);
     if (process.env.GITHUB_OUTPUT) fs.appendFileSync(process.env.GITHUB_OUTPUT, report.outputs);
     console.log(report.markdown);
   } else {
@@ -214,4 +238,4 @@ if (require.main === module) {
     if (file) console.log('Local estimate using counted rows: **' + estimate(fs.readFileSync(file,'utf8'), counts) + '**.');
   }
 }
-module.exports = { activity, estimate, collect, pageLinks, rescore, rows, verifiedReport };
+module.exports = { collectorReport, activity, estimate, collect, pageLinks, rescore, rows, verifiedReport };
