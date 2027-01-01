@@ -97,10 +97,50 @@ function shotDirection(scene,text,index) {
   return {action,cameraFraming,shotType,setting,lighting,propsContinuity,visualType,referenceRequirements,prompt,emotion:flow.emotion||scene.emotion||'Expression appropriate to the spoken meaning',characterMasterId:masterId};
 }
 
+// Use Unicode word boundaries for narration without ASCII separators.
+const wordSegmenter = new Intl.Segmenter(undefined,{granularity:'word'});
+function speechWeight(text) {
+  // Preserve the established subtitle clock for whitespace-delimited scripts.
+  let weight=0;
+  for(const token of normalized(text).split(' ')) {
+    if(!/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Thai}\p{Script=Lao}\p{Script=Khmer}\p{Script=Myanmar}]/u.test(token)) {
+      weight++;
+      continue;
+    }
+    let words=0;
+    for(const part of wordSegmenter.segment(token))if(part.isWordLike)words++;
+    weight+=Math.max(words,1);
+  }
+  return weight;
+}
+
+function speechSeparator(previous,current) {
+  if (!previous) return '';
+  if (Number.isInteger(previous.sourceEnd) && current.sourceStart===previous.sourceEnd) return '';
+  if (/\s$/u.test(previous.spokenText)||/^\s/u.test(current.spokenText)) return '';
+  if (previous.parentSceneId===current.parentSceneId && current.sourceStart>previous.sourceEnd &&
+      current.sourceStart-previous.sourceEnd<=10000) return ' '.repeat(current.sourceStart-previous.sourceEnd);
+  return '\n\n';
+}
+
+function spokenTimeline(shots) {
+  let text='',previous;
+  const starts=[];
+  for(const shot of shots) {
+    if(shot.isPause)continue;
+    text+=speechSeparator(previous,shot);
+    starts.push(text.length);
+    text+=shot.spokenText;
+    previous=shot;
+  }
+  return {text,starts};
+}
+
 function sourceNarration(scenes) {
   let narrationText='';const parents=[];
   for(const [position,scene] of scenes.entries()) {
-    const text=String(scene.scriptText ?? scene.narration ?? '');
+    const text=scene.scriptText ?? scene.narration ?? '';
+    if(typeof text!=='string')failure(`Logical scene ${position+1} narration must be text.`);
     if(!normalized(text)){parents.push({scene,text:'',start:narrationText.length,end:narrationText.length,position});continue;}
     if(narrationText)narrationText+='\n\n';
     const start=narrationText.length;narrationText+=text;parents.push({scene,text,start,end:narrationText.length,position});
@@ -131,7 +171,7 @@ function buildShotPlan(scenes,options={}) {
   }
   const {narrationText,parents}=sourceNarration(scenes),warnings=[];
   if(!normalized(narrationText))failure('Approved spoken narration text is missing; add it before planning image shots.');
-  const suppliedDuration=finite(options.duration)&&options.duration>0,measured=suppliedDuration&&options.timingBasis!=='estimated',duration=suppliedDuration?options.duration:normalized(narrationText).split(' ').length/(finite(options.wordsPerMinute)&&options.wordsPerMinute>0?options.wordsPerMinute/60:2.5);
+  const suppliedDuration=finite(options.duration)&&options.duration>0,measured=suppliedDuration&&options.timingBasis!=='estimated',duration=suppliedDuration?options.duration:speechWeight(narrationText)/(finite(options.wordsPerMinute)&&options.wordsPerMinute>0?options.wordsPerMinute/60:2.5);
   const supplied=options.alignment;
   let alignment=null;
   if(supplied) {
@@ -172,7 +212,7 @@ function buildShotPlan(scenes,options={}) {
     else if(duration>previousEnd){const last=shots.at(-1);last.narrationEnd=round(duration);last.duration=round(duration-last.narrationStart);}
     if(timingBasis==='mixed_alignment_estimate')warnings.push('Some visual cuts fall inside a supplied alignment segment. Their times are estimated, not verified; supply word/cut timestamps or personally reconcile them before final rendering.');
   } else {
-    const weights=units.map(unit=>normalized(unit.text).split(' ').length),total=weights.reduce((sum,value)=>sum+value,0);let cursor=0;
+    const weights=units.map(unit=>speechWeight(unit.text)),total=weights.reduce((sum,value)=>sum+value,0);let cursor=0;
     for(const [index,unit] of units.entries()) {
       const end=index===units.length-1?duration:cursor+weights[index]/total*duration;
       shots.push({...shotDirection(unit.scene,unit.text,index),parentSceneId:unit.parentSceneId,parentPosition:unit.parentPosition,spokenText:unit.text,sourceStart:unit.start,sourceEnd:unit.end,narrationStart:round(cursor),narrationEnd:round(end),duration:round(end-cursor),timingConfidence:'estimated',isPause:false,requiresNewImage:true,reason:'A distinct spoken meaning or physical-action boundary',storyboardReviewRequired:true});cursor=end;
@@ -196,7 +236,7 @@ function pauseShot(unit,start,end,opening) {
 /** A timing-only proposal: never remove an existing ID, image, approval or review record. */
 function reconcileShotTiming(existingShots,options={}) {
   if(!Array.isArray(existingShots)||!existingShots.length)failure('Existing shots are required for safe reconciliation.');
-  const speech=existingShots.filter(shot=>!shot.isPause),text=speech.map(shot=>String(shot.spokenText||'')).join('\n\n');
+  const {text,starts}=spokenTimeline(existingShots);
   const duration=options.duration;
   if(!finite(duration)||duration<=0)failure('Measure the replacement narration duration before reconciling.');
   let alignment=null;
@@ -207,13 +247,13 @@ function reconcileShotTiming(existingShots,options={}) {
   if(existingShots.some(shot=>!finite(Number(shot.duration))||Number(shot.duration)<=0))failure('Every existing shot needs a finite positive duration before reconciliation.');
   const total=existingShots.reduce((sum,shot)=>sum+Number(shot.duration),0);
   if(!Number.isFinite(total)||total<=0)failure('The existing timeline has invalid durations.');
-  let oldCursor=0,sourceCursor=0;
+  let oldCursor=0,speechIndex=0;
   const shots=existingShots.map(shot=>{
     let start=oldCursor/total*duration,end=(oldCursor+Number(shot.duration||0))/total*duration,confidence='estimated';oldCursor+=Number(shot.duration||0);
     if(alignment&&!shot.isPause) {
-      const spoken=String(shot.spokenText||''),sourceStart=sourceCursor;sourceCursor+=spoken.length;
+      const spoken=String(shot.spokenText||''),sourceStart=starts[speechIndex++],sourceCursor=sourceStart+spoken.length;
       const left=alignmentCut(alignment.segments,sourceStart),right=alignmentCut(alignment.segments,sourceCursor);
-      start=left.right;end=right.left;confidence=left.exact&&right.exact?'verified_alignment':'estimated_within_alignment';sourceCursor+=2;
+      start=left.right;end=right.left;confidence=left.exact&&right.exact?'verified_alignment':'estimated_within_alignment';
     }
     return {...shot,narrationStart:round(start),narrationEnd:round(end),duration:round(end-start),timingConfidence:confidence,timingReviewRequired:true};
   });
@@ -250,4 +290,4 @@ function reconcileShotTiming(existingShots,options={}) {
   return {shots,requiresCreatorReview:true,preservedShotIds:true,preservedArtwork:true,timingBasis:alignment&&shots.every(shot=>shot.timingConfidence==='verified_alignment')?'verified_alignment':alignment?'mixed_alignment_estimate':'measured_audio_estimated_alignment',warnings};
 }
 
-module.exports={buildShotPlan,validateAlignment,reconcileShotTiming,visualUnits,normalized};
+module.exports={spokenTimeline,buildShotPlan,validateAlignment,reconcileShotTiming,visualUnits,normalized};

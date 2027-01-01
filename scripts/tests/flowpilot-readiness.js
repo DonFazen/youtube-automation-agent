@@ -76,7 +76,10 @@ async function flowpilotReadinessTests() {
     for(const [index,[slot]] of MASTER_SLOTS.entries())if(slot!=='front')await visuals.importMaster(master.id,slot,{buffer:await image(index),rightsConfirmed:true});
     const currentMaster=await visuals.master(master.id);
     const approved=await visuals.approveMaster(master.id,{confirmed:true,checks:all(MASTER_CHECKS),reviewReferenceHash:currentMaster.reviewReferenceHash});
-    await db.setSetting('flowpilot_pairing',JSON.stringify({...pair,lastSeenAt:new Date(now).toISOString()}));
+    await db.setSetting('flowpilot_pairing',JSON.stringify({...pair,supportedTargetKinds:['character_reference'],lastSeenAt:new Date().toISOString()}));
+    const limited=await service.readiness(proof.id,first.id);
+    assert.equal(limited.readyForLiveReview,false);assert.match(limited.blockers.join(' '),/story_scene/);
+    await db.setSetting('flowpilot_pairing',JSON.stringify({...pair,lastSeenAt:new Date().toISOString()}));
     const ready=await service.readiness(proof.id,first.id),requirements=await service.requirements(await db.getProductionBundle(proof.id),first,null);
     assert.equal(ready.readyForPreparation,true);assert.equal(ready.readyForLiveReview,true);assert.deepEqual(ready.blockers,[]);
     assert.equal(ready.generationAuthorized,false);assert.equal(ready.jobCreated,false);assert.equal((await db.getAllRows('SELECT * FROM flowpilot_jobs')).length,0);
@@ -97,6 +100,11 @@ async function flowpilotReadinessTests() {
     mark('A later preview reads the current scene revision/prompt and detects modified locked reference bytes without exposing their path.');
 
     await db.executeQuery("INSERT INTO flowpilot_jobs (id,production_id,scene_id,state,scene_revision,prompt_hash,contract_hash,contract,reference_files,created_at,updated_at) VALUES (?,?,?,'queued',1,?,?,'{}','[]',?,?)",['offline_active',proof.id,first.id,'0'.repeat(64),'1'.repeat(64),new Date(now).toISOString(),new Date(now).toISOString()]);
+    for(let i=0;i<32;i++) await db.executeQuery(
+      `INSERT INTO flowpilot_jobs (id,production_id,scene_id,state,scene_revision,prompt_hash,contract_hash,contract,reference_files,created_at,updated_at)
+       SELECT ?,production_id,scene_id,'prepared',scene_revision,prompt_hash,contract_hash,contract,reference_files,?,updated_at
+       FROM flowpilot_jobs WHERE id='offline_active'`,['prep_'+i,'2099-01-01T00:00:00Z']);
+    assert.ok((await service.status()).jobs.some(job=>job.id==='offline_active'));
     const busy=await service.readiness(proof.id,first.id);assert.equal(busy.readyForPreparation,true);assert.equal(busy.readyForLiveReview,false);assert.equal(busy.activeJob.id,'offline_active');assert.match(busy.blockers.join(' '),/One job at a time/);
     await db.executeQuery("UPDATE productions SET status='awaiting_artwork' WHERE id=?",[proof.id]);
     await db.executeQuery('UPDATE production_scenes SET locked=1 WHERE id=?',[first.id]);

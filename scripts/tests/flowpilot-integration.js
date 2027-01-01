@@ -59,6 +59,7 @@ async function flowpilotIntegrationTests() {
     await assert.rejects(async () => service.prepare(f.proof.id, f.proof.scenes[0].id, {}), /requirements|rights|review/i);
     const first = await service.prepare(f.proof.id, f.proof.scenes[0].id, consent);
     assert.equal(first.state, 'prepared');
+    assert.equal((await service.prepare(f.proof.id, f.proof.scenes[0].id, consent)).id,first.id);
     assert.equal(first.contract.prompt, f.proof.scenes[0].prompt);
     assert.equal(first.contract.promptSha256, digest(first.contract.prompt));
     assert.equal(first.contract.authorization.generation, false);

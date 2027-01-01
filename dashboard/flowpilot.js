@@ -84,15 +84,18 @@ function sceneFlowpilotJob(item,scene) {
   const matches=(flowpilotState?.jobs||item.flowpilot?.jobs||[]).filter(job=>job.productionId===item.id&&job.sceneId===scene.id);
   return matches.find(job=>flowpilotActive.includes(job.state))||matches[0];
 }
+function renderFlowpilotReview(job) {
+  return job?`<details><summary>Reviewed request and references</summary><p>Image · 16:9 · one output · Flow’s current model unless you review its choice in FlowPilot.</p><p>${escapeHTML(job.contract.prompt)}</p><ul>${job.contract.references.map(ref=>`<li>${escapeHTML(ref.label)} · approved reference · ${(ref.size/1024).toFixed(0)} KB</li>`).join('')}</ul><p>${escapeHTML(job.contract.fields.reconstructionNote)}</p></details>`:'';
+}
 // eslint-disable-next-line no-unused-vars
 function renderFlowpilotScene(item,scene,index) {
   const job=sceneFlowpilotJob(item,scene),protectedArt=scene.locked||scene.flowMetadata?.sceneApproved;
   const previous=index>0?item.scenes[index-1]:null;
-  return `<details class="flowpilot-scene" data-flowpilot-scene="${escapeHTML(scene.id)}" data-production-id="${escapeHTML(item.id)}" data-flowpilot-job="${escapeHTML(job?.id||'')}" data-flowpilot-imported="${escapeHTML(scene.flowMetadata?.flowpilot?.jobId||'')}"><summary>FlowPilot · <span data-flowpilot-job-status>${escapeHTML(job?.state||'not prepared')}</span>${scene.flowMetadata?.flowpilot?` · ${scene.flowMetadata.sceneApproved?'creator approved':'creator review required'}`:''}</summary><div data-flowpilot-native-diagnostic>${renderFlowpilotNativeDiagnostic(job)}</div><button type="button" class="button secondary small" data-flowpilot-preview hidden>View imported image in the scene review</button>
+  return `<details class="flowpilot-scene" data-flowpilot-scene="${escapeHTML(scene.id)}" data-production-id="${escapeHTML(item.id)}" data-flowpilot-job="${escapeHTML(job?.id||'')}" data-contract-hash="${escapeHTML(job?.contractHash||'')}" data-flowpilot-imported="${escapeHTML(scene.flowMetadata?.flowpilot?.jobId||'')}"><summary>FlowPilot · <span data-flowpilot-job-status>${escapeHTML(job?.state||'not prepared')}</span>${scene.flowMetadata?.flowpilot?` · ${scene.flowMetadata.sceneApproved?'creator approved':'creator review required'}`:''}</summary><div data-flowpilot-native-diagnostic>${renderFlowpilotNativeDiagnostic(job)}</div><button type="button" class="button secondary small" data-flowpilot-preview hidden>View imported image in the scene review</button>
     <label class="confirmation-label"><input type="checkbox" data-flowpilot-requirements ${protectedArt?'disabled':''}>I reviewed this exact prompt, character/clothing, action/expression, props, environment, lighting, framing, continuity and evidence boundary; I have rights to the references/result.</label>
     ${previous?.flowMetadata?.sceneApproved&&previous.assetType==='image'?`<label class="confirmation-label"><input type="checkbox" data-flowpilot-previous="${escapeHTML(previous.id)}">Also attach the approved preceding scene for physical continuity.</label>`:''}
     <div class="scene-actions"><button type="button" class="button secondary small" data-flowpilot-prepare ${protectedArt?'disabled':''}>Prepare scene for FlowPilot</button><button type="button" class="button primary small" data-flowpilot-authorize ${protectedArt||!flowpilotState?.connected||job?.state!=='prepared'?'disabled':''}>Generate via FlowPilot</button>${job&&job.state!=='imported_pending_review'?'<button type="button" class="text-button" data-flowpilot-cancel>Resolve / cancel request</button>':''}${scene.flowMetadata?.flowpilot?'<button type="button" class="text-button" data-flowpilot-reject>Reject artwork · keep asset for review</button>':''}</div><p class="freshness">Generation requires explicit credit authorization here and “Generate authorized scene once” in FlowPilot. Copy / Upload / Preview / Approve / Next remain available below.</p>
-    ${job?`<details><summary>Reviewed request and references</summary><p>Image · 16:9 · one output · Flow’s current model unless you review its choice in FlowPilot.</p><p>${escapeHTML(job.contract.prompt)}</p><ul>${job.contract.references.map(ref=>`<li>${escapeHTML(ref.label)} · approved reference · ${(ref.size/1024).toFixed(0)} KB</li>`).join('')}</ul><p>${escapeHTML(job.contract.fields.reconstructionNote)}</p></details>`:''}</details>`;
+    <div data-flowpilot-review>${renderFlowpilotReview(job)}</div></details>`;
 }
 // eslint-disable-next-line no-unused-vars
 function renderFlowpilotQC(scene) {
@@ -108,6 +111,14 @@ async function refreshFlowpilotConnection() {
     card.querySelector('[data-flowpilot-native-diagnostic]').innerHTML=renderFlowpilotNativeDiagnostic(job);
     card.querySelector('[data-flowpilot-preview]').hidden=job?.state!=='imported_pending_review'||card.dataset.flowpilotImported===job.id;
     const button=card.querySelector('[data-flowpilot-authorize]');if(button)button.disabled=!status.connected||job?.state!=='prepared'||card.querySelector('[data-flowpilot-requirements]').disabled;
+    if(card.dataset.flowpilotJob!==(job?.id||'')||card.dataset.contractHash!==(job?.contractHash||'')) {
+      card.querySelector('[data-flowpilot-requirements]').checked=false;
+      const previous=card.querySelector('[data-flowpilot-previous]');
+      if(previous)previous.checked=Boolean(job?.contract?.previousSceneId);
+      const review=card.querySelector('[data-flowpilot-review]');
+      if(review)review.innerHTML=renderFlowpilotReview(job);
+    }
+    card.dataset.contractHash=job?.contractHash||'';
     card.dataset.flowpilotJob=job?.id||'';
   });
   document.querySelectorAll('[data-character-reference]').forEach(card=>{

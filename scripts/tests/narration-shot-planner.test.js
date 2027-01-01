@@ -121,7 +121,7 @@ test('manual splits reject offsets inside graphemes before writing a shot', asyn
     return service.restructure('demo', { shotId: 'shot', expectedRevision: 1, offset }, 'split');
   };
 
-  for (const [text, offset] of [['A🎬B', 2], ['Ae\u0301B', 2], ['A👩‍🚀B', 3]]) {
+  for (const [text, offset] of [['  X',1],['X  ',2],['A🎬B', 2], ['Ae\u0301B', 2], ['A👩‍🚀B', 3]]) {
     await assert.rejects(split(text, offset), { status: 400 });
     assert.deepEqual(writes, []);
   }
@@ -129,4 +129,24 @@ test('manual splits reject offsets inside graphemes before writing a shot', asyn
   assert.deepEqual(writes.map(shot => shot.spokenText), ['A🎬', 'B']);
   assert.equal(writes[0].sourceEnd, 3);
   assert.equal(writes[1].sourceStart, 3);
+});
+
+test('Japanese narration uses real word boundaries and round trips without added spaces',()=>{
+  const scriptText='朝です。夜です。'.repeat(20);
+  const plan=buildShotPlan([{id:'ja',scriptText}]);
+  assert.equal(plan.shots.length,40);
+  assert.ok(plan.duration>=16);
+  assert.ok(plan.shots.every(shot=>shot.duration>0));
+  const shots=plan.shots.map((shot,id)=>({...shot,id:String(id)}));
+  const alignment={verified:true,method:'manual_review_v1',segments:[{text:scriptText,start:0,end:80}]};
+  const result=reconcileShotTiming(shots,{duration:80,alignment});
+  assert.equal(result.shots.length,40);
+  assert.equal(result.shots.at(-1).narrationEnd,80);
+  assert.equal(result.shots.map(shot=>shot.spokenText).join(''),scriptText);
+  for(const value of [42,{},[],true])assertInvalidScene([{id:'ja',scriptText:value}],/must be text/);
+});
+
+test('Keep established WebVTT timing for scripts with standalone symbols',()=>{
+  const plan=buildShotPlan([{id:'mixed',scriptText:'A & <B> --> آج. Next!'}],{wordsPerMinute:120});
+  assert.deepEqual(plan.shots.map(s=>[s.narrationStart,s.narrationEnd]),[[0,2.5],[2.5,3]]);
 });

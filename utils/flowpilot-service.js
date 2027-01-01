@@ -128,7 +128,9 @@ class FlowPilotService {
     await this.recovery;
     const pair=await this.pairing();
     const connected=Boolean(pair && new Date(pair.expiresAt).getTime()>this.clock() && this.clock()-new Date(pair.lastSeenAt).getTime()<30000);
-    const rows=await this.db.getAllRows('SELECT * FROM flowpilot_jobs ORDER BY created_at DESC LIMIT 30');
+    const rows=await this.db.getAllRows(
+      `SELECT * FROM flowpilot_jobs ORDER BY (state IN (${ACTIVE_STATES.map(()=>'?').join(',')})) DESC, created_at DESC, rowid DESC LIMIT 30`, ACTIVE_STATES
+    );
     return {connected,paired:Boolean(pair),extensionVersion:pair?.version||null,adapterBuild:pair?.adapterBuild||null,extensionOrigin:pair?.origin||null,lastSeenAt:pair?.lastSeenAt||null,
       capabilities:{...CAPABILITIES,characterReferenceJobs:true},supportedTargetKinds:this.supportedKinds(pair),jobs:rows.map(row=>this.publicJob(this.parse(row))),manualResultSelection:true,
       limitation:'FlowPilot downloads through Chrome. Select that job’s downloaded image in its panel to transfer bytes; Studio never reads arbitrary local paths or Google sessions.'};
@@ -230,6 +232,7 @@ class FlowPilotService {
       catch {preparationBlockers.push('The current scene or approved references do not pass the existing FlowPilot requirements.');}
     }
     blockers.push(...preparationBlockers);
+    if(pair&&!this.supportedKinds(pair).includes('story_scene'))blockers.push('The paired extension cannot handle story scenes. Connect a client with story_scene support.');
     if(!pair)blockers.push('Pair the audited FlowPilot extension with this local Studio.');
     else if(!connected)blockers.push('Extension heartbeat is stale or pairing expired; open its Studio panel and refresh the connection.');
     const active=await this.db.getRow("SELECT id,scene_id,state FROM flowpilot_jobs WHERE state IN ('queued','received','running','completed','needs_review','importing') ORDER BY created_at LIMIT 1");
@@ -292,7 +295,21 @@ class FlowPilotService {
       const {bundle,scene}=await this.target(productionId,sceneId),flow=scene.flowMetadata||{};
       const prompt=String(flow.flowPrompt||scene.prompt||'').trim();if(!prompt||prompt.length>6000)error('Save a complete scene Flow prompt first',400);
       const parts=await this.requirements(bundle,scene,input.previousSceneId);
-      const id=`flowpilot_${crypto.randomUUID()}`,promptHash=hash(prompt);
+      const promptHash=hash(prompt);
+      const candidates=await this.db.getAllRows(
+        `SELECT * FROM flowpilot_jobs WHERE production_id=? AND scene_id=? AND state='prepared'
+         AND scene_revision=? AND prompt_hash=? ORDER BY created_at DESC`,
+        [productionId,sceneId,scene.revision,promptHash]
+      );
+      for(const row of candidates) {
+        const job=this.parse(row);
+        if(job.contract.previousSceneId===(input.previousSceneId||null)&&
+          job.contract.characterMasterId===parts.characterMasterId&&
+          job.contract.characterReferenceHash===parts.characterReferenceHash&&
+          JSON.stringify(job.contract.fields)===JSON.stringify(parts.fields)&&
+          JSON.stringify(job.referenceFiles)===JSON.stringify(parts.references)) return this.publicJob(job);
+      }
+      const id=`flowpilot_${crypto.randomUUID()}`;
       const contract={version:1,id,productionId,sceneId,sceneRevision:scene.revision,prompt,promptSha256:promptHash,pairId:null,
         mode:'Image',ratio:'16:9',outputs:1,model:'',downloadName:`mdus-${id}`,fields:parts.fields,
         characterMasterId:parts.characterMasterId,characterReferenceHash:parts.characterReferenceHash,previousSceneId:input.previousSceneId||null,
@@ -320,6 +337,7 @@ class FlowPilotService {
     return this.locked(async()=>{
       const job=await this.getJob(id);if(job.state!=='prepared')error('Only a prepared request can be authorized. Existing work is never resubmitted.');
       const pair=await this.pairing();if(!(await this.status()).connected)error('Open and pair FlowPilot first; no connected extension heartbeat.');
+      if(job.target_kind!=='character_reference'&&!this.supportedKinds(pair).includes('story_scene'))error('Connected extension does not support story scenes');
       if(job.target_kind==='character_reference'&&!this.supportedKinds(pair).includes('character_reference'))error('Reload the updated adapted extension; this connected client does not support character-reference jobs.');
       await this.revalidate(job);
       const contract={...job.contract,pairId:pair.id,authorization:{generation:true,rightsConfirmed:true,requirementsApproved:true,authorizedAt:this.now()}};delete contract.contractHash;

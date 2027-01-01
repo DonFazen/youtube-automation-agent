@@ -127,3 +127,19 @@ test('#421–427 #430 actual traffic, demographics, interval engagement and boun
   assert.equal(report.engagementRate,3);
   assert.equal(agent.calculatePerformanceScore({views:{totalViews:20000,averageCTR:15},watchTime:{averageViewPercentage:210},engagement:{engagementRate:8}}).score,100);
 });
+
+test('#431 matching exposure and click windows in rolling reports', async()=>{
+  const { GrowthExperimentService }=require('../../utils/growth-experiment-service');
+  const period={startDate:'2026-10-01',endDate:'2026-10-30'};
+  const report={analytics:{period,views:{totalViews:120,dailyData:[['2026-10-02',120,1000,10]]},
+    watchTime:{averageViewPercentage:53}},thumbnailMetrics:{impressions:200,clickThroughRate:5}};
+  const service=new GrowthExperimentService({}, {analyzeVideoPerformance:async()=>report});
+  const rolling=await service.captureMetrics('video');
+  assert.deepEqual([rolling.metrics.impressions,rolling.metrics.clicks,rolling.metrics.ctr],[1000,100,10]);
+  report.thumbnailMetrics.period={...period,startDate:'2026-10-02'};
+  await assert.rejects(service.captureMetrics('video'),/periods differ/);
+  report.thumbnailMetrics.period=period;
+  report.analytics.views.dailyData=[];
+  const aligned=await service.captureMetrics('video');
+  assert.deepEqual([aligned.metrics.impressions,aligned.metrics.clicks,aligned.metrics.ctr],[200,10,5]);
+});

@@ -1,3 +1,4 @@
+/* global renderFlowpilotScene, refreshFlowpilotConnection, renderManualAlignmentCard, renderManualShotBody, ui, renderEngagementDetail, Event */
 // Run standalone against STUDIO_ACCEPTANCE_URL or via scripts/tests/dashboard-suite.js.
 const { chromium } = require('playwright');
 const assert = require('node:assert/strict');
@@ -588,6 +589,44 @@ async function checkEditingSafety(browser, origin) {
     assert.match(proof.text, /Cancel plan/);
     assert.equal(proof.exactTime,'2032-07-01T04:07:53.623Z');
     assert.ok(proof.rejected);
+    await page.route('**/api/flowpilot/local/status',route=>route.fulfill({json:{result:{
+      connected:true,jobs:[{id:'new-job',sceneId:'scene',productionId:'p',state:'prepared',
+        contract:{prompt:'new prompt',fields:{},references:[]}}]
+    }}}));
+    const review = await page.evaluate(async()=>{
+      const node=document.createElement('div');
+      node.innerHTML=renderFlowpilotScene({id:'p',scenes:[]},{id:'scene'},0);
+      document.body.appendChild(node);
+      const check=node.querySelector('[data-flowpilot-requirements]');
+      check.checked=true;
+      await refreshFlowpilotConnection();
+      const reset=!check.checked;
+      check.checked=true;
+      await refreshFlowpilotConnection();
+      const heartbeat=check.checked;
+      const current=node.querySelector('[data-flowpilot-scene]').dataset.flowpilotJob;
+      const changed=node.textContent.includes('new prompt');
+      node.remove();
+      const alignment=renderManualAlignmentCard({timing:{duration:3}},{
+        segments:[{start:0,end:2,reviewed:true},{start:1,end:3,reviewed:true}]
+      },true);
+      const summary=renderManualShotBody({total:5,counts:{totalImages:4,completed:3,approved:1,rejected:1,missing:1}});
+      ui.engagementVideoId='v1';
+      ui.engagementDetail={videoId:'v1',insight:{analysisMethod:'fallback'},comments:[{commentId:'parent',flags:['spam']}],
+        drafts:[{id:'d',commentId:'parent',draftText:'original',status:'pending'}]};
+      renderEngagementDetail();
+      const text=document.querySelector('[data-reply-text]');
+      text.value='hand edit';text.dispatchEvent(new Event('input',{bubbles:true}));
+      const disabled=document.querySelector('[data-reply-approve]').disabled&&document.querySelector('#engagement-draft-button').disabled;
+      ui.engagementDetail.insight=null;
+      renderEngagementDetail();
+      const empty=!document.querySelector('[data-reply-text]');
+      ui.engagementDetail.insight={analysisMethod:'fallback'};
+      renderEngagementDetail();
+      return [current,changed,reset&&heartbeat,alignment.includes('1 require attention'),
+        summary.includes('1 pending review'),disabled,empty,document.querySelector('[data-reply-text]').value];
+    });
+    assert.deepEqual(review,['new-job',true,true,true,true,true,true,'hand edit']);
   } finally { await page.close(); }
 }
 

@@ -421,6 +421,7 @@ class AnalyticsOptimizationAgent {
       const ctr = data[1];
       
       return {
+        ...(period ? {period} : {}),
         impressions: data[0] || 0,
         clickThroughRate: ctr,
         ctrQuality: this.assessCTRQuality(ctr),

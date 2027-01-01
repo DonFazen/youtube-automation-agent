@@ -3091,6 +3091,27 @@ class Database {
     return `${prefix}_${Date.now()}_${Math.random().toString(36).substring(7)}`;
   }
 
+  // Keep unrelated writes on the main connection out of the storyboard transaction.
+  async withShotTransaction(action) {
+    const tx = Object.create(this);
+    const dedicated = this.dbPath !== ':memory:';
+    if (dedicated) tx.db = new sqlite3.Database(this.dbPath, sqlite3.OPEN_READWRITE);
+    try {
+      if (dedicated) await tx.executeQuery('PRAGMA foreign_keys=ON');
+      await tx.executeQuery('BEGIN IMMEDIATE');
+      try {
+        const result = await action(tx);
+        await tx.executeQuery('COMMIT');
+        return result;
+      } catch (error) {
+        await tx.executeQuery('ROLLBACK');
+        throw error;
+      }
+    } finally {
+      if (dedicated) await new Promise((resolve,reject)=>tx.db.close(error=>error?reject(error):resolve()));
+    }
+  }
+
   async executeQuery(query, params = []) {
     return new Promise((resolve, reject) => {
       this.db.run(query, params, function(error) {

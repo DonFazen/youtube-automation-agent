@@ -60,3 +60,10 @@ pre { clear: both; color: #ede7ff; overflow: auto; padding: 8px; margin: 0; }
   main { padding-top: 18px; }
   :root { scroll-padding-top: 116px; }
 }
+
+#clear-search { margin: 6px 0 10px; }
+[hidden] { display: none !important; }
+kbd { padding: 1px 5px; border: 1px solid var(--rule); border-radius: 4px; background: var(--wash); color: var(--ink); }
+@media (forced-colors: active) {
+  :focus-visible, nav [aria-current] { outline: 3px solid Highlight; }
+}

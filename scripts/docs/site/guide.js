@@ -5,7 +5,10 @@ function applyMode(mode) {
   theme.textContent = mode === 'dark' ? 'Light mode' : 'Dark mode';
 }
 let mode = matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
-try { mode = localStorage.getItem('guide-theme') || mode; } catch { /* Storage is optional. */ }
+try {
+  const preference = localStorage.getItem('guide-theme');
+  if (['dark','light'].includes(preference)) mode = preference;
+} catch { /* Storage is optional. */ }
 applyMode(mode);
 theme.addEventListener('click', () => {
   mode = mode === 'dark' ? 'light' : 'dark';
@@ -18,7 +21,9 @@ const pages = Array.from(document.querySelectorAll('nav a'), link => {
   const section = document.querySelector(link.hash);
   return { link, section, text: section.textContent.toLowerCase() };
 });
+const clearSearch = document.querySelector('#clear-search');
 function filter() {
+  clearSearch.hidden = !search.value;
   const terms = search.value.toLowerCase().trim().split(/\s+/);
   let count = 0;
   for (const { link, section, text } of pages) {
@@ -29,9 +34,29 @@ function filter() {
   if (window.scrollY > search.offsetTop) window.scrollTo(0, 0);
 }
 search.addEventListener('input', filter);
-search.addEventListener('keydown', event => {
-  if (event.key === 'Escape') { search.value = ''; filter(); }
-  if (event.key === 'Enter') pages.find(item => !item.link.hidden)?.link.click();
+function resetSearch() {
+  search.value = '';
+  filter();
+  search.focus();
+}
+clearSearch.addEventListener('click', resetSearch);
+document.addEventListener('keydown', event => {
+  if (event.isComposing || event.altKey || event.ctrlKey || event.metaKey) return;
+  if (event.key === '/' && !event.target.matches('input,textarea,[contenteditable]')) {
+    event.preventDefault();
+    search.focus();
+    search.select();
+  } else if (event.key === 'Escape' && search.value) {
+    event.preventDefault();
+    resetSearch();
+  } else if (event.key === 'Enter' && event.target === search) {
+    const first = pages.find(item => !item.link.hidden);
+    if (first) {
+      first.link.click();
+      first.section.focus();
+      first.section.scrollIntoView();
+    }
+  }
 });
 function highlight() {
   for (const { link, section } of pages) {

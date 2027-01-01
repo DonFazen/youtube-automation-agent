@@ -12,19 +12,24 @@ const manualShotCurrent=detail=>detail?.shots?.[0]||null;
 const manualShotScene=(detail,shot)=>(detail.sceneSummaries||[]).find(scene=>scene.id===shot?.parentSceneId);
 const manualBoundary=value=>typeof value==='number'&&Number.isFinite(value)?value:null;
 const manualSegmentValid=(segment,duration)=>manualBoundary(segment.start)!==null&&manualBoundary(segment.end)!==null&&segment.start>=0&&segment.end>segment.start&&segment.end<=duration+0.001;
+function manualPhraseFlagged(segments,index,duration) {
+  const item=segments[index],previous=segments[index-1];
+  return !manualSegmentValid(item,duration)||Boolean(item.needsReview&&!item.reviewed)||
+    Boolean(previous&&manualBoundary(previous.end)!==null&&item.start<previous.end-0.000001);
+}
 function manualAlignmentEditor(state){
   const review=state.detail?.alignmentReview;if(!review)return null;
   const previous=state.alignmentEditor;
   if(previous&&previous.audioSha256===review.audioSha256&&previous.sourceTextSha256===review.sourceTextSha256&&previous.expectedRevision===review.revision)return previous;
   if(state.alignmentDirty)throw Error('The saved narration review changed. Save or reload the current audio review before editing another snapshot.');
   const segments=(review.segments||[]).map(segment=>({...segment,start:manualBoundary(segment.start),end:manualBoundary(segment.end)})),duration=Number(state.detail.narration?.duration||state.detail.timing?.duration)||0;
-  state.alignmentEditor={audioSha256:review.audioSha256,sourceTextSha256:review.sourceTextSha256,expectedRevision:review.revision,index:Math.max(0,segments.findIndex(segment=>!manualSegmentValid(segment,duration)||segment.needsReview&&!segment.reviewed)),segments};
+  state.alignmentEditor={audioSha256:review.audioSha256,sourceTextSha256:review.sourceTextSha256,expectedRevision:review.revision,index:Math.max(0,segments.findIndex((_,i)=>manualPhraseFlagged(segments,i,duration))),segments};
   return state.alignmentEditor;
 }
 function renderManualAlignmentCard(detail,editor,canReview){
   const review=detail.alignmentReview||{},segments=editor?.segments||review.segments||[],index=Math.max(0,Math.min((editor?.index||0),segments.length-1)),segment=segments[index],duration=Number(detail.narration?.duration||detail.timing?.duration)||0,disabled=canReview&&!review.stale?'':'disabled';
   if(!segment)return '<p>No phrase review is prepared. Align the actual audio locally, or prepare a playback review when automatic alignment is unavailable.</p>';
-  const flagged=segments.filter(item=>!manualSegmentValid(item,duration)||item.needsReview&&!item.reviewed).length,confidence=typeof segment.confidence==='number'&&Number.isFinite(segment.confidence)?`${segment.confidence.toFixed(3)} / 1`:'not supplied';
+  const flagged=segments.filter((_,i)=>manualPhraseFlagged(segments,i,duration)).length,confidence=typeof segment.confidence==='number'&&Number.isFinite(segment.confidence)?`${segment.confidence.toFixed(3)} / 1`:'not supplied';
   return `<div class="manual-alignment-summary"><strong>Phrase ${index+1} of ${segments.length}</strong><span>${flagged} require attention</span><span>Relative recognizer confidence: ${escapeHTML(confidence)}</span></div><p class="manual-alignment-phrase">${escapeHTML(segment.text||'')}</p><p class="${segment.needsReview&&!segment.reviewed?'danger-text':''}">${review.stale?'This phrase belongs to previous audio or spoken text. Prepare a fresh alignment proposal before reviewing it.':!manualSegmentValid(segment,duration)?'Boundary unassigned or invalid: listen and mark the actual start/end.':segment.needsReview&&!segment.reviewed?'This phrase needs your listening review.':segment.reviewed?'This phrase was personally reviewed.':'Audio-derived candidate; include it in the final playback review.'}</p>${segment.reason?`<p class="manual-alignment-reason">${escapeHTML(segment.reason)}</p>`:''}<div class="form-grid two"><label>Actual phrase start (seconds)<input type="number" min="0" step="0.000001" data-manual-boundary="start" value="${manualBoundary(segment.start)===null?'':segment.start}" ${disabled}></label><label>Actual phrase end (seconds)<input type="number" min="0" step="0.000001" data-manual-boundary="end" value="${manualBoundary(segment.end)===null?'':segment.end}" ${disabled}></label></div><div class="scene-actions"><button type="button" class="button secondary small" data-manual-action="alignment-play" ${review.stale?'disabled':''}>Play this phrase</button><button type="button" class="text-button" data-manual-action="alignment-start" ${disabled}>Start at playback position</button><button type="button" class="text-button" data-manual-action="alignment-end" ${disabled}>End at playback position</button></div><label class="confirmation-label"><input type="checkbox" data-manual-segment-reviewed ${segment.reviewed?'checked':''} ${disabled}>I listened to this phrase and checked its actual start and end.</label><nav class="scene-actions" aria-label="Narration phrase navigation"><button type="button" class="text-button" data-manual-action="alignment-previous" ${index===0?'disabled':''}>← Previous phrase</button><button type="button" class="text-button" data-manual-action="alignment-next" ${index>=segments.length-1?'disabled':''}>Next phrase →</button><button type="button" class="button secondary small" data-manual-action="alignment-flagged">Jump to phrase needing review</button></nav>`;
 }
 function renderManualAlignmentReview(detail,canReview){
@@ -57,8 +62,8 @@ async function manualAlignmentAction(workspace,state,action){
   if(['alignment-previous','alignment-next','alignment-flagged'].includes(action)){
     let next=editor.index+(action==='alignment-previous'?-1:1);
     if(action==='alignment-flagged'){
-      next=segments.findIndex((item,index)=>index>editor.index&&(!manualSegmentValid(item,duration)||item.needsReview&&!item.reviewed));
-      if(next<0)next=segments.findIndex(item=>!manualSegmentValid(item,duration)||item.needsReview&&!item.reviewed);
+      next=segments.findIndex((_,index)=>index>editor.index&&manualPhraseFlagged(segments,index,duration));
+      if(next<0)next=segments.findIndex((_,i)=>manualPhraseFlagged(segments,i,duration));
       if(next<0){showToast('No flagged narration phrases remain. Complete your final listening review.');return;}
     }
     editor.index=Math.max(0,Math.min(segments.length-1,next));manualAlignmentRender(workspace,state);return;
@@ -76,7 +81,7 @@ async function manualAlignmentAction(workspace,state,action){
     const accept=action==='alignment-accept';
     if(accept){
       if(!workspace.querySelector('[data-manual-alignment-accept]')?.checked)throw Error('Listen to the actual narration, check its flagged phrases and confirm the exact audio alignment.');
-      let end=0;for(const item of segments){if(!manualSegmentValid(item,duration)||item.start<end-0.001||item.needsReview&&!item.reviewed)throw Error('Correct unassigned, overlapping or unreviewed flagged boundaries before accepting alignment.');end=item.end;}
+      if(segments.some((_,i)=>manualPhraseFlagged(segments,i,duration)))throw Error('Correct unassigned, overlapping or unreviewed flagged boundaries before accepting alignment.');
     }
     await manualShotMutation(state,'/alignment/review',{confirmed:true,accept,audioSha256:editor.audioSha256,sourceTextSha256:editor.sourceTextSha256,expectedRevision:editor.expectedRevision,segments:segments.map(item=>({id:item.id,text:item.text,start:manualBoundary(item.start),end:manualBoundary(item.end),reviewed:item.reviewed===true}))});
     state.alignmentEditor=null;state.alignmentDirty=false;await loadManualShotWorkspace(state.item.id);showToast(accept?'Reviewed audio alignment accepted. Reconcile the existing storyboard next.':'Alignment review progress saved; incomplete timing stays unverified.');return;
@@ -134,7 +139,7 @@ function renderManualShotBody(detail,canReview=true){
   const approvedCount = Math.max(0, Number(counts.approved) || 0);
   const rejectedCount = Math.max(0, Number(counts.rejected) || 0);
   const completedCount = Math.max(0, Number(counts.completed) || 0);
-  const pendingReviewCount = Math.max(0, completedCount - approvedCount);
+  const pendingReviewCount = Math.max(0, completedCount - approvedCount - rejectedCount);
   const missingCount = Math.max(0, Number(counts.missing) || 0);
   const denom = Math.max(1, totalPlanned);
   const timelineBar = totalPlanned > 0 ? `<div class="manual-shot-timeline" role="group" aria-label="Shot status distribution">
@@ -151,7 +156,7 @@ function renderManualShotBody(detail,canReview=true){
       <span class="leg-missing">${missingCount} missing</span>
     </div>
   </div>` : '';
-  return `<div class="manual-shot-summary"><strong>${totalPlanned} planned images</strong><span>${total} timeline requirements including holds</span><span>${completedCount} imported / bound</span><span>${missingCount} missing</span><span>${rejectedCount} rejected</span><span>${approvedCount} approved</span></div>
+  return `<div class="manual-shot-summary"><strong>${totalPlanned} planned images</strong><span>${total} timeline requirements including holds</span><span>${completedCount} imported / bound</span>${counts.holds?`<span>${counts.approvedHolds} of ${counts.holds} holds reviewed</span>`: ''}<span>${missingCount} missing</span><span>${rejectedCount} rejected</span><span>${approvedCount} approved</span></div>
     ${timelineBar}
     <p class="callout ${verified?'':'manual-estimated-timing'}"><strong>${escapeHTML(timingLabel)}</strong>${Number.isFinite(Number(timing.duration))?` · ${manualShotTime(timing.duration)} narration`:''}${timing.method?` · ${escapeHTML(timing.method)}`:''}. ${verified?'Inspect the imported alignment and actual audio before final output approval.':'Estimated boundaries are planning aids. Final rendering requires real narration and verified coverage.'}</p>${warnings?`<ul class="manual-shot-warnings">${warnings}</ul>`:''}
     <details class="manual-shot-planning"><summary>Narration, storyboard and reference policy</summary><p>The full nine-reference Master lock stays unchanged. This separately reviewed <code>manual_identity_v1</code> path binds an already approved front identity and requires additional references only for shots that need them. It does not approve individual artwork or authorize paid generation.</p>

@@ -2,7 +2,7 @@ const crypto=require('crypto');
 const fs=require('fs/promises');
 const path=require('path');
 const {getMediaDuration,runFFmpeg}=require('./ffmpeg');
-const {buildShotPlan,validateAlignment,reconcileShotTiming}=require('./narration-shot-planner');
+const {spokenTimeline,buildShotPlan,validateAlignment,reconcileShotTiming}=require('./narration-shot-planner');
 const {VISUAL_CHECKS}=require('./visual-proof-plan');
 const {NarrationAlignmentService,makeSegments,textHash}=require('./narration-alignment-service');
 const hash=value=>crypto.createHash('sha256').update(value).digest('hex');
@@ -70,13 +70,15 @@ class ManualProductionService {
     const b=await this.bundle(id),state=this.state(b),all=await this.shots(id),scenes=b.scenes||await this.db.listProductionScenes(id);
     let index=Number.isSafeInteger(Number(query.index))?Number(query.index):0;
     if(query.shotId)index=all.findIndex(s=>s.id===query.shotId);
-    else if(query.missing==='true'||query.missing===true)index=all.findIndex(s=>s.approval?.status!=='approved');
+    else if(query.missing==='true'||query.missing===true)index=all.findIndex(s=>s.requiresNewImage!==false&&!s.asset);
     else if(query.sceneId)index=all.findIndex(s=>s.parentSceneId===query.sceneId);
     else if(query.index===undefined&&state.progress?.shotId)index=all.findIndex(s=>s.id===state.progress.shotId);
     index=Math.max(0,Math.min(Math.max(0,all.length-1),index));
     const shot=all[index],candidate=shot?.holdNext?all[index+1]:shot?.isPause?all[index-1]:all.slice(0,index).reverse().find(s=>s.approval?.status==='approved'&&s.asset),prior=candidate?.approval?.status==='approved'&&candidate.asset&&await this.intact(candidate.asset)?candidate:null;
     const publicShot=shot?{...shot,asset:shot.asset?{...shot.asset,path:undefined,url:`/api/content/${encodeURIComponent(id)}/manual-flow/shots/${encodeURIComponent(shot.id)}/asset`}:null,assetHistory:undefined,referenceRequirements:await this.references(b,shot,all)}:null;
-    const counts={totalImages:all.filter(s=>s.requiresNewImage!==false).length,completed:all.filter(s=>s.asset).length,missing:all.filter(s=>!s.asset&&s.requiresNewImage!==false).length,rejected:all.filter(s=>s.approval?.status==='rejected').length,approved:all.filter(s=>s.approval?.status==='approved').length};
+    const images=all.filter(s=>s.requiresNewImage!==false),imported=images.filter(s=>s.asset);
+    const counts={totalImages:images.length,holds:all.length-images.length,approvedHolds:all.filter(s=>s.requiresNewImage===false&&s.approval?.status==='approved').length,completed:imported.length,missing:images.length-imported.length,
+      rejected:imported.filter(s=>s.approval?.status==='rejected').length,approved:imported.filter(s=>s.approval?.status==='approved').length};
     return {productionId:id,version:1,prepared:state.prepared===true,productionRoute:'manual_google_flow',flowpilotRequired:false,alignmentReview:await this.alignmentStatus(b,all),sceneSummaries:scenes.map(s=>({id:s.id,label:s.label,shotCount:all.filter(x=>x.parentSceneId===s.id).length})),shots:publicShot?[publicShot]:[],currentIndex:index,total:all.length,counts,timing:{status:state.narration?.alignmentVerified?'verified_alignment':state.narration?.path?'alignment_required':'estimated',duration:state.narration?.duration||state.duration||0,method:state.narration?.alignment?.method||'text_weighted_estimate',audioSha256:state.narration?.sha256||null,alignmentVerified:state.narration?.alignmentVerified===true,warnings:state.warnings||[],audioAvailable:!!state.narration?.path},narration:state.narration?{duration:state.narration.duration,sha256:state.narration.sha256,url:`/api/content/${encodeURIComponent(id)}/manual-flow/narration`}:null,policy:state.policy||{version:POLICY,creatorApproved:false},storyboard:{...state.storyboard,planHash:this.planHash(all)},progress:state.progress||{},masters:await this.masterOptions(),previousApprovedShot:prior?{id:prior.id,revision:prior.revision,asset:{url:`/api/content/${encodeURIComponent(id)}/manual-flow/shots/${encodeURIComponent(prior.id)}/asset`,sha256:prior.asset.sha256,width:prior.asset.width,height:prior.asset.height}}:null,output:state.output?{duration:state.output.duration,renderSha256:state.output.renderSha256,planHash:state.output.planHash,narrationSha256:state.output.narrationSha256,technicalQC:state.output.technicalQC,stale:state.output.stale,creatorVisualAudioReview:state.output.creatorVisualAudioReview,url:`/api/content/${encodeURIComponent(id)}/manual-flow/output`}:null};
   }
   async prepare(id,input={}){return this.locked(id,async()=>{
@@ -153,24 +155,30 @@ class ManualProductionService {
     const quote=value=>`'${String(value).replace(/'/g,"''")}'`,prod=quote(id);
     const guard=`NOT EXISTS(SELECT 1 FROM content_reviews WHERE production_id=${prod} AND status='approved') AND NOT EXISTS(SELECT 1 FROM publish_schedule WHERE production_id=${prod})`;
     const cases=ordered.map((shot,position)=>`WHEN ${quote(shot.id)} THEN ${position}`).join(' ');
-    const sql=`BEGIN IMMEDIATE; UPDATE production_shots SET position=-position-1 WHERE production_id=${prod} AND active=1 AND ${guard}; UPDATE production_shots SET position=CASE id ${cases} ELSE position END,updated_at=${quote(now())} WHERE production_id=${prod} AND active=1 AND ${guard}; COMMIT;`;
-    await new Promise((resolve,reject)=>this.db.db.exec(sql,error=>{if(!error)return resolve();this.db.db.exec('ROLLBACK',()=>reject(error));}));
+    const sql=`UPDATE production_shots SET position=-position-1 WHERE production_id=${prod} AND active=1 AND ${guard}; UPDATE production_shots SET position=CASE id ${cases} ELSE position END,updated_at=${quote(now())} WHERE production_id=${prod} AND active=1 AND ${guard};`;
+    await new Promise((resolve,reject)=>this.db.db.exec(sql,error=>{if(!error)return resolve();reject(error);}));
     const rows=await this.shots(id);if(rows.length!==ordered.length||rows.some((shot,index)=>shot.id!==ordered[index].id||shot.position!==index))fail('Reordering was refused because the production changed; refresh the preserved inventory.');
   }
   async restructure(id,input,kind){return this.locked(id,async()=>{
+    const edit = db => Object.assign(Object.create(this),{db}).editShots(id,input,kind);
+    const shotId = this.db.withShotTransaction ? await this.db.withShotTransaction(edit) : await edit(this.db);
+    return this.status(id,{shotId});
+  });}
+  async editShots(id,input,kind){
     const b=await this.bundle(id,true),all=await this.shots(id),state=this.state(b);let first=all.find(s=>s.id===(input.shotId||input.shotIds?.[0]));if(!first)fail('Shot not found',404);
     if(kind==='split'){
       if(first.revision!==input.expectedRevision||first.asset||first.isPause)fail('Split is supported only on the current unillustrated spoken shot; existing artwork is preserved.');
       const offset=Number(input.offset);if(!Number.isInteger(offset)||offset<1||offset>=first.spokenText.length)fail('Choose a valid spoken-text split offset',400);
       const graphemes = new Intl.Segmenter(undefined, { granularity: 'grapheme' }).segment(first.spokenText);
       if (graphemes.containing(offset).index !== offset) fail('Split between complete characters.', 400);
+      if(!first.spokenText.slice(0,offset).trim()||!first.spokenText.slice(offset).trim())fail('Both sides need spoken text.',400);
       const fraction=offset/first.spokenText.length,cut=first.narrationStart+first.duration*fraction;
       const second={...first,id:`shot_${crypto.randomUUID()}`,spokenText:first.spokenText.slice(offset),sourceStart:first.sourceStart+offset,narrationStart:cut,duration:first.narrationEnd-cut,position:all.length,timingConfidence:'estimated',approval:{status:'pending'},prompt:`${first.prompt} Separate moment: ${first.spokenText.slice(offset)}`};
       first={...first,spokenText:first.spokenText.slice(0,offset),sourceEnd:first.sourceStart+offset,narrationEnd:cut,duration:cut-first.narrationStart,timingConfidence:'estimated',approval:{status:'pending'}};
       await this.saveShot(id,first,first.revision);await this.insert(id,second);all.splice(all.findIndex(s=>s.id===first.id)+1,0,second);
     }else if(kind==='merge'){
       const second=all.find(s=>s.id===input.shotIds?.[1]);if(!second||second.position!==first.position+1||first.parentSceneId!==second.parentSceneId||first.asset||second.asset||first.isPause||second.isPause||first.revision!==input.expectedRevisions?.[0]||second.revision!==input.expectedRevisions?.[1])fail('Merge requires adjacent unillustrated shots of the same scene and current revisions.');
-      first={...first,spokenText:first.spokenText+' '+second.spokenText,sourceEnd:second.sourceEnd,narrationEnd:second.narrationEnd,duration:second.narrationEnd-first.narrationStart,timingConfidence:'estimated',approval:{status:'pending'},prompt:`${first.prompt} Coherent merged moment: ${second.action||second.spokenText}`};
+      first={...first,spokenText:spokenTimeline([first,second]).text,sourceEnd:second.sourceEnd,narrationEnd:second.narrationEnd,duration:second.narrationEnd-first.narrationStart,timingConfidence:'estimated',approval:{status:'pending'},prompt:`${first.prompt} Coherent merged moment: ${second.action||second.spokenText}`};
       await this.saveShot(id,first,first.revision);const removed=await this.db.executeQuery(`UPDATE production_shots SET active=0,data=?,updated_at=? WHERE id=? AND production_id=? AND revision=? AND NOT EXISTS(SELECT 1 FROM content_reviews WHERE production_id=? AND status='approved') AND NOT EXISTS(SELECT 1 FROM publish_schedule WHERE production_id=?)`,[JSON.stringify({...second,mergedInto:first.id}),now(),second.id,id,second.revision,id,id]);if(removed.changes!==1)fail('Adjacent shot changed; preserve both records and refresh.');all.splice(second.position,1);
     }else{
       if(first.revision!==input.expectedRevision)fail('Refresh the current shot revision.');if(state.narration?.alignmentVerified)fail('Reordering verified narration needs explicit new alignment; existing images remain intact.');
@@ -179,8 +187,8 @@ class ManualProductionService {
     await this.reindex(id,all);state.storyboard={approved:false};if(state.narration){state.narration.alignmentVerified=false;delete state.narration.alignment;}state.warnings=['Shot boundaries/order changed. Review narration alignment and storyboard before production.'];await this.writeState(id,state,{invalidate:true});
     // Reordering provisional requirements must not leave overlapping old timestamps.
     if(kind==='move'){const ordered=await this.shots(id),total=ordered.reduce((sum,s)=>sum+s.duration,0);let cursor=0;for(const shot of ordered){shot.narrationStart=cursor;cursor+=shot.duration;shot.narrationEnd=cursor;shot.timingConfidence='estimated';await this.saveShot(id,shot,shot.revision);}if(Math.abs(cursor-total)>0.001)fail('Reordered duration needs review.');}
-    return this.status(id,{shotId:first.id});
-  });}
+    return first.id;
+  }
   async importNarration(id,file){return this.locked(id,async()=>{
     if(!/^[a-zA-Z0-9_-]{1,160}$/.test(id))fail('Invalid local narration identity',400);
     const b=await this.bundle(id,true);if(!file.rightsConfirmed||!Buffer.isBuffer(file.buffer)||!file.buffer.length||file.buffer.length>100*1024*1024)fail('Import a rights-confirmed narration file within the 100 MB technical request limit',400);
@@ -192,7 +200,7 @@ class ManualProductionService {
   async alignment(id,input={}){return this.locked(id,async()=>{
     const b=await this.bundle(id,true),state=this.state(b),shots=await this.shots(id);if(!state.narration?.path||!await this.intact(state.narration)||input.confirmed!==true||input.audioSha256!==state.narration.sha256)fail('Review the exact imported audio and current hash before importing verified timestamps.');
     if(typeof input.method!=='string'||!input.method.trim()||/word.?count|estimate/i.test(input.method))fail('Use creator-reviewed real audio alignment, not word-count estimates.',400);
-    const scenes=b.scenes||await this.db.listProductionScenes(id),text=shots.length?shots.filter(s=>!s.isPause).map(s=>s.spokenText).join(' '):scenes.map(s=>s.scriptText).join(' ');
+    const scenes=b.scenes||await this.db.listProductionScenes(id),text=shots.length?spokenTimeline(shots).text:scenes.map(s=>s.scriptText).join(' ');
     const alignment={verified:true,method:input.method,segments:input.segments};validateAlignment(text,alignment.segments,state.narration.duration);
     state.narration.alignment=alignment;delete state.narration.alignmentDraft;state.narration.alignmentVerified=false;state.storyboard={approved:false};state.warnings=['Reviewed timestamps imported. Reconcile existing shots before final timeline approval.'];await this.writeState(id,state,{invalidate:true});return this.status(id);
   });}
