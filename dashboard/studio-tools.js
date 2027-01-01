@@ -172,6 +172,18 @@
     return hrs * 3600 + mins * 60 + secs + ms / 1000;
   }
 
+  // Keep these two in step with escapeVttText and decodeVttText in utils/creator-studio-service.js.
+  function escapeVttText(text) {
+    return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  }
+
+  function decodeVttText(text) {
+    const entities = { amp: '&', lt: '<', gt: '>', nbsp: '\u00a0', lrm: '\u200e', rlm: '\u200f' };
+    return text
+      .replace(/<\/?(?:c|i|b|u|ruby|rt|v|lang)(?:\.[^\s<>]*)?(?:[ \t][^<>]*)?>|<[\d:]+\.\d{3}>/g, '')
+      .replace(/&(amp|lt|gt|nbsp|lrm|rlm);/g, (_, name) => entities[name]);
+  }
+
   function parseSubsText(raw) {
     const isVtt = /^WEBVTT\b/i.test(String(raw || '').trimStart());
     const text = String(raw || '').replace(/^\uFEFF/, '').replace(/\r\n/g, '\n').replace(/\r/g, '\n').replace(/^WEBVTT[^\n]*\n+/i, '').trim();
@@ -186,8 +198,10 @@
       if (!m) { invalidBlock ??= index + 1; continue; }
       const start = parseTs(m[1]);
       const end = parseTs(m[2]);
-      const body = lines.slice(ti + 1).join('\n').trim();
-      if (start !== null && end !== null && body) {
+      const cueText = lines.slice(ti + 1).join('\n').trim();
+      if (start !== null && end !== null && cueText) {
+        const body = isVtt ? decodeVttText(cueText).trim() : cueText;
+        if (!body) continue; // Only markup or "&nbsp;": a player shows nothing here.
         out.push({ id: `cue_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`, start, end, text: body });
       } else invalidBlock ??= index + 1;
     }
@@ -209,7 +223,7 @@
       : '';
     const align = ['start', 'center', 'end'].includes(style.align) ? ` align:${style.align}` : '';
     const line = style.position === 'top' ? ' line:8%' : style.position === 'middle' ? ' line:50%' : '';
-    return `WEBVTT\n\n${styleBlock}${cues.map((c, i) => `${i + 1}\n${fmtTs(c.start, '.')} --> ${fmtTs(c.end, '.')}${align}${line}\n${String(c.text || '').trim()}\n`).join('\n')}`;
+    return `WEBVTT\n\n${styleBlock}${cues.map((c, i) => `${i + 1}\n${fmtTs(c.start, '.')} --> ${fmtTs(c.end, '.')}${align}${line}\n${escapeVttText(String(c.text || '').trim())}\n`).join('\n')}`;
   }
 
   function fmtBytes(bytes) {

@@ -4,6 +4,7 @@
 
 - Protect parallel script revisions, autosave writes, asset reuse and generation job admission. Preserve cancellations during progress updates.
 - Check UTF-8 uploads and subtitle imports, retain older approvals and warn when exported files have changed size.
+- Keep `<`, `>`, `&` and `-->` in captions when WebVTT is played. Read them back, and drop WebVTT formatting tags, when a `.vtt` file is imported.
 - Restore multilingual editing preferences, retain revision notes, navigate long scripts and improve keyboard access to Creator Tools.
 - Add a searchable offline handbook, local launchers and a loopback-only Compose port mapping. Refresh application screenshots and project identity.
 - Add tests for migrations, job races, offline documentation and dashboard layouts across eleven viewport widths.
