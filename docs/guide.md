@@ -195,7 +195,7 @@ npm run doctor
 npm run doctor -- --health
 ```
 
-If SQLite cannot load, verify Node.js and run `npm ci` in a clean source checkout. If Chromium libraries are missing on Linux, review `npx playwright install --with-deps chromium` before granting system package permissions. Verify FFmpeg with `ffmpeg -version` if using a system installation.
+If SQLite cannot load, verify Node.js and run `npm ci` in a clean source checkout. On Linux x64, a missing `GLIBC_2.38` means the prebuilt SQLite module needs a newer system library. Run `getconf GNU_LIBC_VERSION` to check your host. Use the included Debian 13 container on older hosts and rebuild any existing image with `docker compose build --pull`. If Chromium libraries are missing on Linux, review `npx playwright install --with-deps chromium` before granting system package permissions. Verify FFmpeg with `ffmpeg -version` if using a system installation.
 
 ### Backup and restore
 

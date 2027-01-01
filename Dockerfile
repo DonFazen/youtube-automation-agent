@@ -1,4 +1,5 @@
-FROM node:24-bookworm-slim
+# The locked SQLite binary needs glibc 2.38 or later on Linux x64.
+FROM node:24-trixie-slim
 WORKDIR /studio
 ENV PLAYWRIGHT_BROWSERS_PATH=/opt/browsers \
     FFMPEG_PATH=/usr/bin/ffmpeg \
@@ -7,6 +8,7 @@ ENV PLAYWRIGHT_BROWSERS_PATH=/opt/browsers \
     PORT=3456
 COPY package.json package-lock.json ./
 RUN npm ci --omit=dev --no-audit --no-fund \
+ && node -e "require('sqlite3')" \
  && ./node_modules/.bin/playwright install --with-deps chromium --only-shell \
  && apt-get update && apt-get install -y --no-install-recommends ffmpeg \
  && rm -rf /var/lib/apt/lists/* \
