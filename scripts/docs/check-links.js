@@ -2,7 +2,6 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
-const { execFileSync } = require('node:child_process');
 const root = path.resolve(__dirname, '../..');
 const anchors = new Map();
 let checked = 0;
@@ -25,7 +24,23 @@ function headingIds(file) {
   return anchors.get(file);
 }
 
-const files = execFileSync('git', ['ls-files', '-z', '--cached', '--others', '--exclude-standard', '--', '*.md'], { cwd: root, encoding: 'utf8' }).split('\0').filter(Boolean);
+// A downloaded source archive has neither a Git index nor a Git executable.
+// Traverse only public documentation locations, without following symlinks.
+const publicFolders = new Set(['.github', 'assets', 'docs', 'examples', 'integrations', 'reports', 'scripts']);
+function markdownFiles(folder = '') {
+  const files = [];
+  for (const entry of fs.readdirSync(path.join(root, folder), { withFileTypes: true })) {
+    const file = path.join(folder, entry.name);
+    if (entry.isDirectory() && entry.name !== 'node_modules' && (folder || publicFolders.has(entry.name))) {
+      files.push(...markdownFiles(file));
+    } else if (entry.isFile() && entry.name.endsWith('.md') && !entry.name.endsWith('.local.md')) {
+      files.push(file);
+    }
+  }
+  return files;
+}
+
+const files = markdownFiles();
 for (const file of files) {
   const source = fs.readFileSync(path.join(root, file), 'utf8').replace(/^```.*?^```[^\n]*/gms, '');
   for (const [, target] of source.matchAll(/(?:\]\(|(?:href|src)=")([^\s)"<>]+)/g)) {
