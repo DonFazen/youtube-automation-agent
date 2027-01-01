@@ -1,0 +1,62 @@
+name: Installation
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [master]
+    paths:
+      - '.github/workflows/installation.yml'
+      - 'Start Studio.cmd'
+      - 'scripts/start-studio.*'
+      - 'scripts/doctor.js'
+      - 'package-lock.json'
+      - 'Dockerfile'
+      - '.dockerignore'
+      - 'compose.yaml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: installation-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  desktop:
+    if: github.event.repository.private == false
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Install and diagnose through the Windows launcher
+        if: runner.os == 'Windows'
+        shell: cmd
+        run: call "Start Studio.cmd" --check
+      - name: Install and diagnose through the macOS launcher
+        if: runner.os == 'macOS'
+        run: sh scripts/start-studio.sh --check
+
+  container:
+    if: github.event.repository.private == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Check the local container and its Setup Mode health endpoint
+        run: |
+          export STUDIO_CONTAINER_KEY="$(openssl rand -hex 32)"
+          trap 'docker compose down --volumes' EXIT
+          docker compose up --build --wait --wait-timeout 120
+          docker compose exec -T studio node scripts/doctor.js --health
+          curl --fail --silent http://127.0.0.1:3456/health | jq -e '.setupRequired == true'
