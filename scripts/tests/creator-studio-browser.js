@@ -210,6 +210,24 @@ async function checkCueSplit(page) {
   assert.equal(await exportSrt(page), expectedSplitSrt);
 }
 
+async function checkCueSplitFormatting(page) {
+  const draft = '1\n00:00:00,000 --> 00:00:03,001\nOne  two\nthree four\nfive\n\n' +
+    '2\n00:00:04,000 --> 00:00:06,000\nA B\n  C D\n';
+  await page.locator('#sub-import-file').setInputFiles({
+    name: 'multiline.srt', mimeType: 'text/plain', buffer: Buffer.from(draft)
+  });
+  await page.locator('#toast').filter({ hasText: 'Imported 2 subtitle' }).waitFor();
+
+  const split = page.locator('[data-cue-split]');
+  await split.first().click();
+  await split.last().click();
+  const texts = await page.locator('[data-cue-text]').evaluateAll(fields => fields.map(field => field.value));
+  assert.deepEqual(texts, ['One  two\nthree', 'four\nfive', 'A B', 'C D']);
+  assert.equal(await exportSrt(page),
+    '1\n00:00:00,000 --> 00:00:01,500\nOne  two\nthree\n\n2\n00:00:01,500 --> 00:00:03,001\nfour\nfive\n\n' +
+    '3\n00:00:04,000 --> 00:00:05,000\nA B\n\n4\n00:00:05,000 --> 00:00:06,000\nC D\n');
+}
+
 async function checkCueImport(page) {
   const picker = page.locator('#sub-import-file');
   const cue = page.locator('[data-cue-text]').first();
@@ -1078,7 +1096,7 @@ async function check() {
     await failedPage.close();
     // Chromium can suppress the 11th rapid download in one tab. Isolate
     // subtitle scenarios while still downloading and reading every export.
-    for (const scenario of [checkCueImport, checkCueOffsets, checkCuePlayback, checkCueTimingRefresh, checkUnreadableCueTime, checkLiveSubtitleStyle, checkFailedSubtitleLoad, checkSubtitleUnsavedProjectSwitch]) {
+    for (const scenario of [checkCueSplitFormatting, checkCueImport, checkCueOffsets, checkCuePlayback, checkCueTimingRefresh, checkUnreadableCueTime, checkLiveSubtitleStyle, checkFailedSubtitleLoad, checkSubtitleUnsavedProjectSwitch]) {
       const audioPage = await browser.newPage();
       audioPage.on('pageerror', e => errors.push(e.message));
       try {
