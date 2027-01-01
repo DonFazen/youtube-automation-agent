@@ -2725,3 +2725,21 @@ button.primary:disabled {
   .studio-toolbar #scr-title { flex: 1 0 100%; }
   .job-recovery select { min-width: 0; }
 }
+
+@media (max-width: 600px) {
+  #overview-view .overview-grid,
+  #overview-view .stats-grid { grid-template-columns: minmax(0, 1fr); }
+  #overview-view :is(.panel, .panel-heading, .smart-home-primary, .onboarding-banner-copy, .section-intro > *) {
+    min-width: 0;
+    max-width: 100%;
+    overflow-wrap: anywhere;
+  }
+  #overview-view :is(.smart-home-actions, .onboarding-banner-actions, .setup-banner > *) {
+    max-width: 100%;
+    flex-wrap: wrap;
+  }
+  #overview-view :is(.button, code, .text-button) { white-space: normal; overflow-wrap: anywhere; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .app-shell { transition: none; }
+}

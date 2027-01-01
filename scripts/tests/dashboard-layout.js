@@ -37,7 +37,13 @@ async function main() {
         async function inspect(screen) {
           const name = `${theme}-${width}-${screen}`;
           const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
-          if (overflow > 1) failed.push(`${name} overflow by ${overflow}px`);
+          if (overflow > 1) {
+            const offenders = await page.evaluate(() => [...document.querySelectorAll('body *')]
+              .filter(node => node.getBoundingClientRect().right > window.innerWidth + 1)
+              .filter(node => !node.closest('.sidebar, .studio-table-wrap, .channel-inventory'))
+              .slice(0, 6).map(node => node.id || node.getAttribute('class') || node.tagName));
+            failed.push(`${name} overflow by ${overflow}px (${offenders.join(', ')})`);
+          }
           checks++;
           if (output && (['overview', 'studio-script'].includes(screen) || overflow > 1)) {
             await page.evaluate(() => window.scrollTo(0, 0));
