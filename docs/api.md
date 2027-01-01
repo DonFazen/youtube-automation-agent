@@ -162,7 +162,7 @@ curl -X POST http://localhost:3456/api/content/:contentId/approve \
 | PUT | `/api/operator/strategy` | Save the channel strategy |
 | POST | `/api/operator/start` | Activate the strategy and start a run |
 | POST | `/api/operator/pause` | Pause the operator |
-| POST | `/api/operator/runs/:runId/resume` | Resume a run from its saved plan |
+| POST | `/api/operator/runs/:runId/resume` | Resume a run from its saved plan. Only unfinished videos are retried, also while finished ones wait for review |
 | POST | `/api/operator/runs/:runId/cancel` | Cancel a run |
 | POST | `/api/learning/recommendations/:recommendationId/:action` | `approve` or `reject` a recommendation |
 | GET, POST | `/api/experiments` | List experiments, or create a test plan |
