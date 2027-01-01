@@ -129,6 +129,11 @@ class DailyAutomation {
 
       if (this.generateContent) {
         const job = await this.generateContent({ source: 'scheduler' });
+        if (job === null) {
+          timer.end();
+          this.logger.info('Skipping content generation - weekly quota reached before dispatch');
+          return;
+        }
         await this.db.setSetting('last_content_generation', new Date().toISOString());
         timer.end();
         this.logger.success(`Daily content generation queued: ${job.id}`);
