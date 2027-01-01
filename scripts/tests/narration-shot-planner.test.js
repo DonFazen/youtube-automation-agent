@@ -105,3 +105,28 @@ test('reconcileShotTiming rejects blank or non-text alignment method identifiers
   assert.equal(reconciled.shots[0].id, 'shot_1');
   assert.equal(reconciled.shots[0].timingReviewRequired, true);
 });
+
+test('manual splits reject offsets inside graphemes before writing a shot', async () => {
+  const { ManualProductionService } = require('../../utils/manual-production-service');
+  const service = new ManualProductionService({}, { getEditableBundle: async () => ({}) });
+  const writes = [];
+  service.saveShot = async (_, shot) => writes.push(shot);
+  service.insert = async (_, shot) => writes.push(shot);
+  service.reindex = service.writeState = service.status = async () => {};
+  const split = (spokenText, offset) => {
+    service.shots = async () => [{
+      id: 'shot', revision: 1, spokenText, sourceStart: 0,
+      narrationStart: 0, narrationEnd: 4, duration: 4
+    }];
+    return service.restructure('demo', { shotId: 'shot', expectedRevision: 1, offset }, 'split');
+  };
+
+  for (const [text, offset] of [['A🎬B', 2], ['Ae\u0301B', 2], ['A👩‍🚀B', 3]]) {
+    await assert.rejects(split(text, offset), { status: 400 });
+    assert.deepEqual(writes, []);
+  }
+  await split('A🎬B', 3);
+  assert.deepEqual(writes.map(shot => shot.spokenText), ['A🎬', 'B']);
+  assert.equal(writes[0].sourceEnd, 3);
+  assert.equal(writes[1].sourceStart, 3);
+});
