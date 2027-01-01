@@ -60,16 +60,17 @@ test('#459 competing resumes cannot rewind or start the same job twice', async t
 
 test('#460 an overlapping progress update preserves cancellation and its reason', async t => {
   const { db } = await fixture(t);
-  const job = await db.createGenerationJob();
-  await Promise.all([
-    db.updateGenerationJob(job.id, { cancelRequested: true, details: { cancelReason: 'stop' } }),
-    db.updateGenerationJob(job.id, { stage: 'script', progress: 20, details: { attempt: 2 } })
-  ]);
-  const saved = await db.getGenerationJob(job.id);
-  assert.equal(saved.cancelRequested, true);
-  assert.equal(saved.details.cancelReason, 'stop');
-  assert.equal(saved.details.attempt, 2);
-  assert.equal(saved.progress, 20);
+  const cancel = { cancelRequested: true, details: { cancelReason: 'stop' } };
+  const progress = { stage: 'script', progress: 20, details: { attempt: 2 } };
+  for (const changes of [[cancel, progress], [progress, cancel]]) {
+    const job = await db.createGenerationJob();
+    await Promise.all(changes.map(patch => db.updateGenerationJob(job.id, patch)));
+    const saved = await db.getGenerationJob(job.id);
+    assert.equal(saved.cancelRequested, true);
+    assert.equal(saved.details.cancelReason, 'stop');
+    assert.equal(saved.details.attempt, 2);
+    assert.equal(saved.progress, 20);
+  }
 });
 
 test('#462 #463 malformed retry settings still run one attempt and reject blank results', async t => {
