@@ -1,3 +1,5 @@
+![YouTube Automation Agent — open-source video studio](assets/youtube-automation-agent.jpg)
+
 # YouTube Automation Agent — open-source video studio for YouTube and Shorts
 
 [![License MIT](https://img.shields.io/badge/license-MIT-2563eb)](LICENSE) [![Node.js](https://img.shields.io/badge/Node.js-22.9%2B-166534)](package.json) [![CI](https://github.com/bilalsatti12/youtube-automation-agent/actions/workflows/ci.yml/badge.svg?branch=master)](https://github.com/bilalsatti12/youtube-automation-agent/actions/workflows/ci.yml)
@@ -6,11 +8,22 @@ Turn a script into a **timed storyboard**, edit captions and thumbnails, then re
 
 [![Live Demo](https://img.shields.io/badge/Live_Demo-Storyboard_Editor-d64b12?style=for-the-badge)](https://youtube-automation-agent-lime.vercel.app/#demo)
 
-**[Download ZIP](https://github.com/bilalsatti12/youtube-automation-agent/archive/refs/heads/master.zip)** · [Install the dashboard](#getting-started) · [Screenshots](#explore-the-dashboard) · [API](docs/api.md) · [Get help](SUPPORT.md) · [Contribute](CONTRIBUTING.md)
+**[Creator guide](docs/guide.md)** · **[Download ZIP](https://github.com/bilalsatti12/youtube-automation-agent/archive/refs/heads/master.zip)** · [Install the dashboard](#getting-started) · [Screenshots](#explore-the-dashboard) · [API](docs/api.md) · [Get help](SUPPORT.md) · [Contribute](CONTRIBUTING.md)
 
 [![YouTube Automation Agent dashboard with channel overview and production queue](assets/screenshots/phase4-overview.png)](assets/screenshots/phase4-overview.png)
 
 *Local dashboard with sample data. Select the screenshot to inspect it at full size.*
+
+## Start locally
+
+With Node.js 24 and npm installed, extract the source ZIP. On Windows, open **Start Studio.cmd**. On Linux or macOS, run `sh scripts/start-studio.sh`. The launcher installs missing dependencies on first use, runs diagnostics and starts Setup Mode on loopback.
+
+For a local documentation website with search, light and dark themes and copyable commands, run `npm run docs:build` and open `dist/docs/index.html`. No documentation server or external account is required.
+
+| Local and free to run | Optional connected services |
+| --- | --- |
+| Script revisions, RTL editing, thumbnail designs, media reuse and subtitle drafts | AI script editor assistance, cloud narration and generated video may incur provider charges |
+| FFmpeg rendering from your media, shot planning and offline CLI tools | YouTube OAuth, scheduling and analytics require account access and may use API quota |
 
 ## Choose your starting point
 
@@ -245,6 +258,24 @@ config/credentials.json
 
 **Will this grow my channel automatically?** The tools help you prepare videos and evaluate results. Views, monetization and audience growth depend on the content and its viewers.
 
+## Architecture
+
+```mermaid
+flowchart TD
+  A[Creator dashboard] --> B[Express API]
+  B --> C[Studio services]
+  B --> D[Generation jobs]
+  C --> E[(SQLite and files)]
+  D --> E
+  D --> F[Optional providers]
+  C --> G[Chromium and FFmpeg]
+  G --> H{Creator review}
+  H -->|Revise| C
+  H -->|Approved| I[Scheduling and YouTube]
+```
+
+The standalone [offline tools](scripts/packaging/README.md) also work without a server. For local operations, see [installation and containers](docs/guide.md#installation), [configuration](docs/guide.md#configuration), [backup and restore](docs/guide.md#backup-and-restore) and [troubleshooting](docs/troubleshooting.md).
+
 ## Developers and contributors
 
 [Open bugs](https://github.com/bilalsatti12/youtube-automation-agent/issues?q=is%3Aissue+is%3Aopen+label%3Abug) · [Pull requests](https://github.com/bilalsatti12/youtube-automation-agent/pulls) · [Test guide](CONTRIBUTING.md#pick-a-test) · [Community guidelines](CODE_OF_CONDUCT.md) · [Report a vulnerability](SECURITY.md#reporting-a-vulnerability)
@@ -262,7 +293,7 @@ The Node.js and Express server connects the dashboard, SQLite storage and specia
 
 **Project Lead & Lead Developer — [Bilal Khurshid](https://github.com/bilalsatti12)**
 
-Bilal leads development of YouTube Automation Agent alongside the open-source community.
+Bilal leads this distribution alongside the open-source community. See [authors and project history](AUTHORS.md), [governance](GOVERNANCE.md) and [citation metadata](CITATION.cff).
 
 Project milestones include [character reference review](https://github.com/bilalsatti12/youtube-automation-agent/commit/372c52e9819a3c4afc6358c032414d4655a0d182), [FlowPilot integration](https://github.com/bilalsatti12/youtube-automation-agent/commit/77f1b3affa221f1ea6baa8f877e2ed573ed8bb66) and [narration-driven shot planning](https://github.com/bilalsatti12/youtube-automation-agent/commit/0b51d9465ec7a9f3577851773d1c945a7a559518).
 

@@ -2,6 +2,12 @@
   "name": "youtube-automation-agent",
   "version": "2.12.0-rc.2",
   "description": "Self-hosted YouTube automation with AI scriptwriting, narration-driven storyboards, local FFmpeg rendering, Shorts and channel analytics.",
+  "author": {
+    "name": "Bilal Khurshid",
+    "url": "https://github.com/bilalsatti12"
+  },
+  "contributors": ["YouTube Automation Agent Contributors"],
+  "license": "MIT",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/bilalsatti12/youtube-automation-agent.git"
@@ -22,10 +28,15 @@
   ],
   "main": "index.js",
   "scripts": {
+    "studio": "node scripts/start-studio.js",
+    "docs:build": "node scripts/docs/build-guide.js",
+    "docs:check": "node scripts/docs/check-links.js",
+    "test:guide": "node scripts/tests/guide-browser.js",
+    "test:layout": "node scripts/tests/dashboard-suite.js --layout",
     "pack:offline": "node scripts/packaging/pack-offline.js",
     "demo:storyboard": "node scripts/docs/record-storyboard.js",
     "test:speech": "node scripts/tests/verify-installed-speech.js",
-    "test:services": "node --test scripts/tests/activation-metrics.test.js scripts/tests/audience-engagement-service.test.js scripts/tests/interval-metrics.test.js scripts/tests/narration-shot-planner.test.js scripts/tests/provenance-service.test.js scripts/tests/tag-relevance.test.js",
+    "test:services": "node --test scripts/tests/activation-metrics.test.js scripts/tests/audience-engagement-service.test.js scripts/tests/interval-metrics.test.js scripts/tests/narration-shot-planner.test.js scripts/tests/provenance-service.test.js scripts/tests/tag-relevance.test.js scripts/tests/job-admission.test.js scripts/tests/request-length.test.js scripts/tests/strategy-types.test.js scripts/tests/weekly-quota.test.js scripts/tests/channel-strategy-clearing.test.js scripts/tests/operator-cancellation.test.js",
     "test:offline": "node --test scripts/tests/offline.test.js",
     "test:dashboard": "node scripts/tests/dashboard-suite.js",
     "doctor": "node scripts/doctor.js",

@@ -1369,7 +1369,28 @@ class YouTubeAutomationAgent {
     });
   }
 
-  async startGenerationJob(input = {}) {
+  // Serialize the short read/check/register sequence, never the worker itself.
+  // Both new jobs and resumptions draw from the same process-local capacity.
+  admitGeneration(operation) {
+    const admission = (this.admissionQueue || Promise.resolve()).then(operation);
+    this.admissionQueue = admission.then(() => {}, () => {});
+    return admission;
+  }
+
+  assertGenerationCapacity() {
+    const maxConcurrent = Math.max(1, parseInt(process.env.MAX_CONCURRENT_JOBS, 10) || 1);
+    if (this.activeJobs.size >= maxConcurrent) {
+      const error = new Error(`Generation is busy (${this.activeJobs.size}/${maxConcurrent} active jobs). Try again when the current job finishes.`);
+      error.status = 429;
+      throw error;
+    }
+  }
+
+  startGenerationJob(input = {}) {
+    return this.admitGeneration(() => this.registerGeneration(input));
+  }
+
+  async registerGeneration(input) {
     if (this.setupRequired || !this.agents.strategy) {
       const error = new Error('Finish setup with npm run walkthrough before generating content');
       error.status = 503;
@@ -1378,12 +1399,7 @@ class YouTubeAutomationAgent {
     if (['scheduler', 'autonomous_operator'].includes(input.source)) {
       await this.readiness?.assertReady('Automated generation');
     }
-    const maxConcurrent = Math.max(1, parseInt(process.env.MAX_CONCURRENT_JOBS || '1', 10));
-    if (this.activeJobs.size >= maxConcurrent) {
-      const error = new Error(`Generation is busy (${this.activeJobs.size}/${maxConcurrent} active jobs). Try again when the current job finishes.`);
-      error.status = 429;
-      throw error;
-    }
+    this.assertGenerationCapacity();
 
     const validation = this.validateGenerateRequestBody(input);
     if (!validation.valid) {
@@ -1404,7 +1420,11 @@ class YouTubeAutomationAgent {
     return job;
   }
 
-  async resumeGenerationJob(jobId, options = {}) {
+  resumeGenerationJob(jobId, options = {}) {
+    return this.admitGeneration(() => this.registerRecovery(jobId, options));
+  }
+
+  async registerRecovery(jobId, options) {
     if (this.setupRequired || !this.agents.strategy) {
       const error = new Error('Finish setup with npm run walkthrough before resuming content generation');
       error.status = 503;
@@ -1426,12 +1446,7 @@ class YouTubeAutomationAgent {
       error.status = 409;
       throw error;
     }
-    const maxConcurrent = Math.max(1, parseInt(process.env.MAX_CONCURRENT_JOBS || '1', 10));
-    if (this.activeJobs.size >= maxConcurrent) {
-      const error = new Error(`Generation is busy (${this.activeJobs.size}/${maxConcurrent} active jobs). Try again when the current job finishes.`);
-      error.status = 429;
-      throw error;
-    }
+    this.assertGenerationCapacity();
     if (['scheduler', 'autonomous_operator'].includes(job.source)) {
       await this.readiness?.assertReady('Automated generation recovery');
     }

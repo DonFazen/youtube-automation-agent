@@ -178,7 +178,7 @@
     if (!text) return { cues: [] };
     const out = [];
     let invalidBlock;
-    for (const [index, block] of text.split(/\n{2,}/).entries()) {
+    for (const [index, block] of text.split(/\n(?:[ \t]*\n)+/).entries()) {
       const lines = block.split('\n').map(l => l.trimEnd());
       if (isVtt && /^(?:NOTE(?:[ \t]|$)|STYLE$|REGION$)/.test(lines[0])) continue;
       const ti = lines[0].includes('-->') ? 0 : (lines[1]?.includes('-->') ? 1 : -1);
@@ -267,7 +267,21 @@
     if (state.initialized) return;
     state.initialized = true;
 
-    $$('[data-studio-tab]').forEach(btn => {
+    const tabs = $$('[data-studio-tab]');
+    tabs.forEach((btn, index) => {
+      btn.id = 'studio-tab-' + btn.dataset.studioTab;
+      const panel = 'studio-panel-' + btn.dataset.studioTab;
+      btn.setAttribute('aria-controls', panel);
+      document.getElementById(panel).setAttribute('aria-labelledby', btn.id);
+      btn.tabIndex = btn.dataset.studioTab === state.activeTab ? 0 : -1;
+      btn.addEventListener('keydown', event => {
+        const next = { ArrowRight: index + 1, ArrowLeft: index - 1, Home: 0, End: tabs.length - 1 }[event.key];
+        if (!Number.isInteger(next)) return;
+        event.preventDefault();
+        const target = tabs[(next + tabs.length) % tabs.length];
+        target.focus();
+        switchStudioTab(target.dataset.studioTab);
+      });
       btn.addEventListener('click', () => switchStudioTab(btn.dataset.studioTab));
     });
 
@@ -322,9 +336,10 @@
 
   async function loadProjectData() {
     await Promise.allSettled([
-      loadScriptData(),
-      loadSubtitlesData(),
+      state.script.dirty && isScriptLoaded() ? null : loadScriptData(),
+      state.subs.dirty && isSubsLoaded() ? null : loadSubtitlesData(),
       loadAssetsData(),
+      loadAudioChoices(),
       loadThumbnailsData(),
       loadExportsData(),
       loadCapabilitiesData()
@@ -343,6 +358,7 @@
     $$('[data-studio-tab]').forEach(btn => {
       const active = btn.dataset.studioTab === tab;
       btn.classList.toggle('active', active);
+      btn.tabIndex = active ? 0 : -1;
       btn.setAttribute('aria-selected', active ? 'true' : 'false');
     });
     $$('.studio-tabpanel').forEach(p => p.classList.toggle('active', p.id === `studio-panel-${tab}`));
@@ -365,6 +381,7 @@
     state.script.language = latest?.language || 'en';
     state.script.direction = latest?.direction || 'auto';
     state.script.paceWpm = latest?.paceWpm || 150;
+    state.script.note = '';
     state.script.dirty = false;
     state.script.compareRev = null;
     state.script.undoStack = [state.script.body];
@@ -393,7 +410,9 @@
     try {
       const res = await api(`/api/studio/projects/${encodeURIComponent(requestedProjectId)}/scripts`);
       if (state.projectId !== requestedProjectId) return;
-      const data = res.result || {};
+      const data = res.result;
+      if (!Array.isArray(data?.revisions) && !data?.legacySeed) throw new Error('Incomplete script history');
+      if (isScriptLoaded() && state.script.dirty) return;
       state.script.revisions = data.revisions || [];
       state.script.baseRevision = data.latestRevision || 0;
       state.script.approvedRevision = data.approvedRevision || null;
@@ -411,7 +430,8 @@
     }
     // Check local crash-recovery draft
     const localDraft = safeStorageGet(`yaa_script_draft_${state.projectId}`);
-    if (localDraft && (localDraft.title !== state.script.title || localDraft.body !== state.script.body)) {
+    if (localDraft && ['title', 'body', 'language', 'direction', 'paceWpm', 'note']
+      .some(key => localDraft[key] !== undefined && localDraft[key] !== state.script[key])) {
       state.script.recoveryDraft = localDraft;
     } else {
       state.script.recoveryDraft = null;
@@ -424,7 +444,7 @@
     setSaveStatus('Unsaved changes', 'warning');
     clearTimeout(state.script.saveTimer);
     // Copied now, because another project can be open when the timer runs.
-    state.script.pendingDraft = { projectId: state.projectId, baseRevision, payload: { title, body, language, direction, paceWpm } };
+    state.script.pendingDraft = { projectId: state.projectId, baseRevision, payload: { title, body, language, direction, paceWpm, note: state.script.note } };
     state.script.saveTimer = setTimeout(savePendingDraft, 900);
   }
 
@@ -512,7 +532,7 @@
       <div class="studio-grid-script">
         <div class="panel studio-script-main">
           <div class="studio-toolbar">
-            <input id="scr-title" type="text" maxlength="300" placeholder="Script working title…" value="${escapeHTML(state.script.title)}" aria-label="Script title">
+            <input id="scr-title" dir="auto" type="text" maxlength="300" placeholder="Script working title…" value="${escapeHTML(state.script.title)}" aria-label="Script title">
             <select id="scr-lang" aria-label="Script language">
               ${[['en', 'English'], ['ur', 'Urdu (اردو)'], ['ar', 'Arabic (العربية)'], ['ja', 'Japanese (日本語)'], ['es', 'Spanish'], ['fr', 'French'], ['other', 'Other']].map(([v, l]) => `<option value="${v}" ${state.script.language === v ? 'selected' : ''}>${l}</option>`).join('')}
             </select>
@@ -544,10 +564,10 @@
           <div class="studio-metrics-bar">
             <span><strong id="scr-words">${words.toLocaleString()}</strong> words</span>
             <span><strong id="scr-chars">${chars.toLocaleString()}</strong> chars</span>
-            <span>Est. narration: <strong id="scr-est">${fmtDur(estSec)}</strong> <small>(estimated @ ${state.script.paceWpm} WPM — not recorded audio)</small></span>
+            <span>Est. narration: <strong id="scr-est">${fmtDur(estSec)}</strong> <small>(estimated @ <span id="scr-pace-label">${state.script.paceWpm}</span> WPM — not recorded audio)</small></span>
             ${approvedNote}
             <span class="studio-spacer"></span>
-            <input id="scr-note" type="text" maxlength="200" placeholder="Revision note (optional)" aria-label="Revision note">
+            <input id="scr-note" dir="auto" value="${escapeHTML(state.script.note || '')}" type="text" maxlength="200" placeholder="Revision note (optional)" aria-label="Revision note">
             <button type="button" class="button primary small" id="scr-save-rev">Save revision</button>
           </div>
           ${diffHTML}
@@ -578,6 +598,7 @@
     const textarea = $('#scr-body');
     const paragraphList = panel.querySelector('.studio-para-list');
     const paragraphHeading = paragraphList.previousElementSibling;
+    let paragraphPage = 0;
     const updateParagraphs = () => {
       const blocks = textarea.value.split(/(\n{2,})/);
       const paragraphs = [];
@@ -594,10 +615,36 @@
         empty.textContent = 'Paragraphs appear as you write.';
         paragraphList.append(empty);
       }
-      paragraphs.slice(0, 60).forEach(({ text, offset }, i) => {
+      const pageSize = 60;
+      const pages = Math.ceil(paragraphs.length / pageSize);
+      paragraphPage = Math.max(0, Math.min(paragraphPage, pages - 1));
+      const first = paragraphPage * pageSize;
+      if (pages > 1) {
+        const nav = document.createElement('div');
+        nav.className = 'studio-toolbar';
+        for (const [text, delta] of [['Previous', -1], ['Next', 1]]) {
+          const step = document.createElement('button');
+          step.type = 'button';
+          step.className = 'button secondary small';
+          step.textContent = text;
+          step.disabled = paragraphPage + delta < 0 || paragraphPage + delta >= pages;
+          step.addEventListener('click', () => {
+            paragraphPage += delta;
+            updateParagraphs();
+            paragraphList.scrollTop = 0;
+            paragraphList.querySelector('.studio-para-item')?.focus();
+          });
+          nav.append(step);
+        }
+        paragraphHeading.textContent += ` · ${first + 1}–${Math.min(first + pageSize, paragraphs.length)}`;
+        paragraphList.append(nav);
+      }
+      paragraphs.slice(first, first + pageSize).forEach(({ text, offset }, relative) => {
+        const i = first + relative;
         const button = document.createElement('button');
         button.type = 'button';
         button.className = 'studio-para-item';
+        button.dir = 'auto';
         button.dataset.paraIdx = String(i);
         const index = document.createElement('span');
         index.textContent = String(i + 1);
@@ -615,6 +662,7 @@
       const w = countWords(state.script.body);
       $('#scr-words').textContent = w.toLocaleString();
       $('#scr-chars').textContent = [...state.script.body].length.toLocaleString();
+      $('#scr-pace-label').textContent = String(state.script.paceWpm);
       $('#scr-est').textContent = fmtDur((w / state.script.paceWpm) * 60);
     };
     textarea.addEventListener('input', () => {
@@ -628,6 +676,7 @@
       updateCounts();
       scheduleScriptAutosave();
     });
+    $('#scr-note').addEventListener('input', e => { state.script.note = e.target.value; scheduleScriptAutosave(); });
     $('#scr-title').addEventListener('input', e => { state.script.title = e.target.value; scheduleScriptAutosave(); });
     $('#scr-lang').addEventListener('change', e => { state.script.language = e.target.value; scheduleScriptAutosave(); });
     $('#scr-dir').addEventListener('change', e => { state.script.direction = e.target.value; textarea.dir = e.target.value; scheduleScriptAutosave(); });
@@ -652,7 +701,11 @@
     $('#scr-insert-scene').addEventListener('click', () => {
       const pos = textarea.selectionStart ?? textarea.value.length;
       const paragraphs = textarea.value.split(/\n{2,}/).filter(p => p.trim());
-      const marker = `\n\n[SCENE ${paragraphs.length + 1}]\n`;
+      let number = paragraphs.length + 1;
+      for (const match of textarea.value.matchAll(/\[SCENE\s+(\d+)\]/gi)) {
+        if (Number.isSafeInteger(Number(match[1]))) number = Math.max(number, Number(match[1]) + 1);
+      }
+      const marker = `\n\n[SCENE ${number}]\n`;
       textarea.value = textarea.value.slice(0, pos) + marker + textarea.value.slice(pos);
       textarea.focus();
       textarea.setSelectionRange(pos + marker.length, pos + marker.length);
@@ -673,6 +726,7 @@
     $('#scr-import-file').addEventListener('change', async e => {
       const file = e.target.files?.[0];
       if (!file) return;
+      e.target.value = '';
       if (file.size > 2 * 1024 * 1024) return showToast('TXT file exceeds 2 MB limit.', 'error');
       let text;
       try {
@@ -681,6 +735,8 @@
         showToast('Choose a valid UTF-8 text file.', 'error');
         return;
       }
+      if (!textarea.isConnected) return;
+      if (!text.trim() || text.length > 500000) return showToast('Choose a nonempty script up to 500,000 characters. Draft kept.', 'error');
       textarea.value = text.normalize('NFC');
       textarea.dispatchEvent(new window.Event('input', { bubbles: true }));
       showToast(`Imported ${file.name}.`);
@@ -775,6 +831,7 @@
     $('#scr-recover-yes')?.addEventListener('click', () => {
       const d = state.script.recoveryDraft;
       if (!d) return;
+      state.script.note = typeof d.note === 'string' ? d.note : '';
       state.script.title = d.title || '';
       state.script.body = d.body || '';
       state.script.language = ['en', 'ur', 'ar', 'ja', 'es', 'fr', 'other'].includes(d.language) ? d.language : 'en';
@@ -963,12 +1020,21 @@
     rawLayers.filter(l => l.type === 'image').forEach(l => { void ensureThumbImageLoaded(l); });
   }
 
+  async function thumbnailChoices(projectId) {
+    const recent = await api('/api/studio/thumbnails');
+    if (!Array.isArray(recent.result)) throw new Error('Missing thumbnail list');
+    if (recent.result.length < 100) return recent;
+    const owned = await api(`/api/studio/thumbnails?productionId=${encodeURIComponent(projectId)}`);
+    if (!Array.isArray(owned.result)) throw new Error('Missing project thumbnails');
+    return { result: [...new Map([...recent.result, ...owned.result].map(item => [item.id, item])).values()] };
+  }
+
   async function loadThumbnailsData() {
     const reqSeq = ++state.thumb.loadSeq;
     const reqProjectId = state.projectId;
     state.thumb.loadFailed = false;
     try {
-      const res = await api('/api/studio/thumbnails');
+      const res = await thumbnailChoices(reqProjectId);
       if (reqSeq !== state.thumb.loadSeq || state.projectId !== reqProjectId) return;
       const list = Array.isArray(res.result) ? res.result : [];
       state.thumb.savedList = list;
@@ -1273,7 +1339,7 @@
         renderThumbPanel();
         if (asCopy) {
           const refreshSeq = ++state.thumb.loadSeq;
-          api('/api/studio/thumbnails').then(listRes => {
+          thumbnailChoices(reqProjectId).then(listRes => {
             if (refreshSeq !== state.thumb.loadSeq || state.projectId !== reqProjectId) return;
             state.thumb.savedList = Array.isArray(listRes.result) ? listRes.result : state.thumb.savedList;
             renderThumbPanel();
@@ -1290,7 +1356,7 @@
           showToast(err.message, 'error');
           renderThumbPanel();
           const refreshSeq = ++state.thumb.loadSeq;
-          api('/api/studio/thumbnails').then(listRes => {
+          thumbnailChoices(reqProjectId).then(listRes => {
             if (refreshSeq !== state.thumb.loadSeq || state.projectId !== reqProjectId) return;
             state.thumb.savedList = Array.isArray(listRes.result) ? listRes.result : state.thumb.savedList;
             renderThumbPanel();
@@ -1307,7 +1373,7 @@
       const reqSeq = ++state.thumb.loadSeq;
       const reqProjectId = state.projectId;
       try {
-        const res = await api('/api/studio/thumbnails');
+        const res = await thumbnailChoices(reqProjectId);
         if (reqSeq !== state.thumb.loadSeq || state.projectId !== reqProjectId) return;
         state.thumb.savedList = Array.isArray(res.result) ? res.result : [];
         const latest = state.thumb.savedList.find(t => t.id === targetId && isThumbOwnedBy(t, reqProjectId));
@@ -1614,6 +1680,18 @@
   }
 
   // ---------- 3. Centralized Media Asset Library ----------
+  async function loadAudioChoices() {
+    const sequence = state.audio.choiceSequence = (state.audio.choiceSequence || 0) + 1;
+    try {
+      const groups = await Promise.all(['audio', 'voiceover'].map(kind => api(`/api/studio/assets?kind=${kind}&limit=200`)));
+      if (sequence !== state.audio.choiceSequence) return;
+      state.audio.choices = groups.flatMap(group => group.result.items);
+      state.audio.choicesFailed = false;
+    } catch {
+      if (sequence === state.audio.choiceSequence) state.audio.choicesFailed = true;
+    }
+  }
+
   async function loadAssetsData() {
     try {
       const qs = new URLSearchParams({
@@ -1717,7 +1795,7 @@
           'x-asset-name': encodeURIComponent(file.name),
           ...(state.projectId !== DEFAULT_PROJECT_ID ? { 'x-production-id': state.projectId } : {})
         });
-        await loadAssetsData();
+        await Promise.all([loadAssetsData(), loadAudioChoices()]);
         showToast(res.result?.duplicateOf ? `Uploaded (duplicate of ${res.result.duplicateOf.name}).` : `Uploaded ${file.name}.`);
         renderAssetsPanel();
       } catch (err) { showToast(err.message, 'error'); }
@@ -1742,7 +1820,7 @@
       btn.addEventListener('click', async () => {
         try {
           await api(`/api/studio/assets/${encodeURIComponent(btn.dataset.astDel)}`, { method: 'DELETE' });
-          await loadAssetsData(); showToast('Asset deleted.'); renderAssetsPanel();
+          await Promise.all([loadAssetsData(), loadAudioChoices()]); showToast('Asset deleted.'); renderAssetsPanel();
         } catch (err) { showToast(err.message, 'error'); }
       });
     });
@@ -1972,7 +2050,9 @@
   function renderAudioSubsPanel() {
     const panel = $('#studio-panel-audio');
     if (!panel) return;
-    const audioAssets = state.assets.items.filter(a => a.kind === 'audio' || a.kind === 'voiceover' || a.mimeType.startsWith('audio/'));
+    const audioAssets = state.audio.choices || [];
+    const previous = $('#studio-audio-el');
+    if (previous && previous.getAttribute('src') === state.audio.url) state.audio.currentTime = previous.currentTime;
     const subsLoaded = isSubsLoaded();
     const issues = subsLoaded ? validateLocalCues(state.subs.cues) : [];
     const errors = issues.filter(i => i.severity === 'error');
@@ -2032,6 +2112,7 @@
           <span class="status ${state.audio.timingSource === 'measured' ? 'approved' : 'warning'}">${state.audio.timingSource === 'measured' ? 'Measured alignment' : 'Estimated timing'}</span>
         </div>
         <div class="studio-toolbar">
+          ${state.audio.choicesFailed ? '<span role="alert">Audio list unavailable. Reopen Creator Tools to retry.</span>' : ''}
           <select id="aud-select" aria-label="Select audio asset">
             <option value="">Select uploaded audio…</option>
             ${audioAssets.map(a => `<option value="${escapeHTML(a.id)}" ${state.audio.assetId === a.id ? 'selected' : ''}>${escapeHTML(a.name)}</option>`).join('')}
@@ -2045,7 +2126,7 @@
         <audio id="studio-audio-el" controls ${state.audio.url ? `src="${escapeHTML(state.audio.url)}"` : ''} class="studio-audio-player"></audio>
         <div class="studio-waveform-wrap">
           <canvas id="studio-waveform" aria-label="Audio waveform"></canvas>
-          <div id="studio-sub-live" class="studio-sub-live ${activeCue?.text ? '' : 'is-placeholder'}">${escapeHTML(activeCue?.text || 'Live subtitle preview synced to playback')}</div>
+          <div id="studio-sub-live" dir="auto" class="studio-sub-live ${activeCue?.text ? '' : 'is-placeholder'}">${escapeHTML(activeCue?.text || 'Live subtitle preview synced to playback')}</div>
         </div>
         <small class="muted-copy">Waveform source: ${escapeHTML(state.audio.peakSource)}. Amber lines mark subtitle cue boundaries. Windows System.Speech alignment stays preserved on Windows.</small>
       </div>
@@ -2061,18 +2142,28 @@
     const wfCanvas = $('#studio-waveform');
     drawWaveform(wfCanvas, state.audio.peaks, state.audio.duration ? state.audio.currentTime / state.audio.duration : 0);
 
+    if (state.audio.url && state.audio.currentTime > 0) {
+      const position = state.audio.currentTime;
+      audioEl.addEventListener('loadedmetadata', () => {
+        if (audioEl.isConnected) audioEl.currentTime = Math.min(position, audioEl.duration || position);
+      }, { once: true });
+    }
     audioEl.playbackRate = state.audio.rate;
     audioEl.volume = state.audio.volume;
-    audioEl.addEventListener('timeupdate', () => {
-      state.audio.currentTime = audioEl.currentTime || 0;
-      if (audioEl.duration) state.audio.duration = audioEl.duration;
-      drawWaveform(wfCanvas, state.audio.peaks, state.audio.duration ? state.audio.currentTime / state.audio.duration : 0);
+    const refreshPreview = () => {
       const live = state.subs.cues.find(c => state.audio.currentTime >= c.start && state.audio.currentTime < c.end);
       const liveEl = $('#studio-sub-live');
       if (liveEl) {
         liveEl.classList.toggle('is-placeholder', !live?.text);
         liveEl.textContent = live?.text || 'Live subtitle preview synced to playback';
       }
+    };
+    audioEl.addEventListener('timeupdate', () => {
+      if (!audioEl.isConnected) return;
+      state.audio.currentTime = audioEl.currentTime || 0;
+      if (audioEl.duration) state.audio.duration = audioEl.duration;
+      drawWaveform(wfCanvas, state.audio.peaks, state.audio.duration ? state.audio.currentTime / state.audio.duration : 0);
+      refreshPreview();
     });
     wfCanvas.addEventListener('click', e => {
       if (!audioEl.duration) return;
@@ -2084,20 +2175,25 @@
     $('#aud-select').addEventListener('change', async e => {
       const id = e.target.value;
       state.audio.assetId = id;
+      state.audio.currentTime = 0;
+      if (state.audio.url.startsWith('blob:')) URL.revokeObjectURL(state.audio.url);
       if (!id) { state.audio.url = ''; state.audio.peaks = []; state.audio.peakSource = 'none'; renderAudioSubsPanel(); return; }
       state.audio.url = `/api/studio/assets/${encodeURIComponent(id)}/file`;
       try {
         const res = await api(`/api/studio/assets/${encodeURIComponent(id)}/waveform?bins=160`);
+        if (id !== state.audio.assetId) return;
         state.audio.peaks = res.result?.peaks || [];
         state.audio.duration = res.result?.durationSec || 0;
         state.audio.peakSource = res.result?.source || 'unavailable';
-      } catch { state.audio.peaks = []; state.audio.peakSource = 'unavailable'; }
+      } catch { if (id !== state.audio.assetId) return; state.audio.peaks = []; state.audio.peakSource = 'unavailable'; }
       renderAudioSubsPanel();
     });
     $('#aud-local-file').addEventListener('change', async e => {
       const file = e.target.files?.[0];
       if (!file) return;
       if (state.audio.url.startsWith('blob:')) URL.revokeObjectURL(state.audio.url);
+      state.audio.assetId = '';
+      state.audio.currentTime = 0;
       state.audio.url = URL.createObjectURL(file);
       state.audio.peakSource = 'decoding…';
       try {
@@ -2106,11 +2202,10 @@
         const decoded = await actx.decodeAudioData(buf);
         const chan = decoded.getChannelData(0);
         const bins = 160;
-        const step = Math.max(1, Math.floor(chan.length / bins));
         const peaks = [];
         for (let i = 0; i < bins; i += 1) {
           let max = 0;
-          for (let j = i * step; j < Math.min(chan.length, (i + 1) * step); j += 1) max = Math.max(max, Math.abs(chan[j]));
+          for (let j = Math.floor(i * chan.length / bins); j < Math.floor((i + 1) * chan.length / bins); j += 1) max = Math.max(max, Math.abs(chan[j]));
           peaks.push(Math.round(max * 1000) / 1000);
         }
         state.audio.peaks = peaks;
@@ -2130,8 +2225,8 @@
     }
 
     $('#sub-add').addEventListener('click', () => {
-      const last = state.subs.cues[state.subs.cues.length - 1];
-      const start = last ? last.end + 0.1 : 0;
+      if (blockedByCueTime()) return;
+      const start = state.subs.cues.length ? Math.max(...state.subs.cues.map(c => Number(c.end))) + 0.1 : 0;
       state.subs.cues.push({ id: `cue_${Date.now().toString(36)}`, start, end: start + 3, text: 'New subtitle line' });
       markSubsDirty();
       renderAudioSubsPanel();
@@ -2165,13 +2260,26 @@
       showToast(`Imported ${cues.length} subtitle cues.`);
       renderAudioSubsPanel();
     });
+    function exportBlocked(draftSrt = false) {
+      if (blockedByCueTime()) return true;
+      // The direct SRT download also serves as a timing template with blank lines.
+      // Warn on blanks there. Verified exports and WebVTT always require cue text.
+      if (draftSrt && state.subs.cues.some(c => !c.text.trim())) {
+        showToast('Draft SRT contains blank cues. Fill them before verified export.', 'warning');
+      }
+      const bad = state.subs.cues.findIndex(c => (!draftSrt && !c.text.trim()) || /\n[ \t]*\n/.test(c.text.trim()));
+      if (bad < 0) return false;
+      showToast(`Cue ${bad + 1}: enter text and remove empty lines before export.`, 'error');
+      panel.querySelectorAll('[data-cue-text]')[bad]?.focus();
+      return true;
+    }
     $('#sub-export-srt').addEventListener('click', () => {
       if (!isSubsLoaded()) return showToast('Subtitles are not loaded yet. Wait or retry before exporting.', 'error');
-      if (!blockedByCueTime()) downloadText(`${state.projectId}.srt`, formatSRT(state.subs.cues));
+      if (!exportBlocked(true)) downloadText(`${state.projectId}.srt`, formatSRT(state.subs.cues));
     });
     $('#sub-export-vtt').addEventListener('click', () => {
       if (!isSubsLoaded()) return showToast('Subtitles are not loaded yet. Wait or retry before exporting.', 'error');
-      if (!blockedByCueTime()) downloadText(`${state.projectId}.vtt`, formatVTT(state.subs.cues, state.subs.style), 'text/vtt;charset=utf-8');
+      if (!exportBlocked()) downloadText(`${state.projectId}.vtt`, formatVTT(state.subs.cues, state.subs.style), 'text/vtt;charset=utf-8');
     });
     const preview = $('#studio-sub-live');
     const applyStyle = () => {
@@ -2240,6 +2348,7 @@
         markSubsDirty();
         const errEl = $(`#cue-error-${idx}`);
         if (errEl) errEl.textContent = cueTimingBlockingError(c);
+        refreshPreview();
         refreshCueDiagnostics();
       });
     });
@@ -2247,6 +2356,7 @@
       const c = state.subs.cues.find(x => x.id === inp.dataset.cueText);
       if (c) {
         c.text = inp.value;
+        refreshPreview();
         markSubsDirty();
       }
       refreshCueDiagnostics();

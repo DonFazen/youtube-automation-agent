@@ -1,0 +1,13 @@
+cff-version: 1.2.0
+message: "Cite this software with the commit or release you used."
+type: software
+title: "YouTube Automation Agent"
+authors:
+  - name: "YouTube Automation Agent Contributors"
+contact:
+  - family-names: "Khurshid"
+    given-names: "Bilal"
+    alias: "bilalsatti12"
+repository-code: "https://github.com/bilalsatti12/youtube-automation-agent"
+url: "https://youtube-automation-agent-lime.vercel.app/"
+license: MIT

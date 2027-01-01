@@ -118,3 +118,7 @@ docs/mind-decode-us-competitor-research.md
 docs/mind-decode-us-rebrand.md
 docs/mind-decode-us-visual-bible.md
 scripts/research/import-reviewed-competitor-notes.js
+
+# Private Creator Tools uploads and generated deliverables
+/data/creator-assets/
+/data/creator-exports/

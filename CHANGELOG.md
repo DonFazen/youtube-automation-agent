@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Protect parallel script revisions, autosave writes, asset reuse and generation job admission. Preserve cancellations during progress updates.
+- Check UTF-8 uploads and subtitle imports, retain older approvals and warn when exported files have changed size.
+- Restore multilingual editing preferences, retain revision notes, navigate long scripts and improve keyboard access to Creator Tools.
+- Add a searchable offline handbook, local launchers and a loopback-only Compose port mapping. Refresh application screenshots and project identity.
+- Add tests for migrations, job races, offline documentation and dashboard layouts across eleven viewport widths.
+
 ## v2.12.0-rc.2 — 2026-12-30
 
 - Keep all the slides in very short sequences and stop at the requested frame count at 30 fps. Thanks to @DonFazen for the cross-platform investigation and fix in #212.

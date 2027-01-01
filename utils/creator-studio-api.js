@@ -92,7 +92,9 @@ function registerCreatorStudioAPI(studio, protect) {
     try {
       const row = await service.getExportRow(req.params.exportId);
       const fullPath = service.safePath(row.relative_path, service.exportsDir);
-      if (!fs.existsSync(fullPath)) return res.status(404).json({ error: 'Export file missing on disk' });
+      const status = service.exportFileStatus(row);
+      if (status === 'missing') return res.status(404).json({ error: 'Export file missing on disk' });
+      if (status === 'damaged') return res.status(409).json({ error: 'Export size changed. Create a new export.' });
       return res.download(fullPath, row.file_name);
     } catch (error) {
       return res.status(error.status || 404).json({ error: error.status ? error.message : 'Export unavailable' });

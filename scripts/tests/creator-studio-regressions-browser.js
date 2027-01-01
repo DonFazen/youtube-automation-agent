@@ -507,6 +507,55 @@ async function checkQualityPassAssertions(browser, origin) {
   }
 }
 
+async function checkEditingSafety(browser, origin) {
+  const page = await browser.newPage({ viewport: { width: 375, height: 850 }, reducedMotion: 'reduce' });
+  page.setDefaultTimeout(10000);
+  try {
+    await page.goto(origin + '/#studio');
+    const body = page.locator('#scr-body');
+    await body.waitFor();
+    const long = Array.from({ length: 150 }, (_, i) => `${i} اردو · العربية · 字幕 🎬`).join('\n\n');
+    await body.fill(long);
+    await page.locator('.studio-para-list').getByText('Next', { exact: true }).click();
+    await page.click('[data-para-idx="60"]');
+    assert.equal(await body.evaluate(el => el.selectionStart), long.indexOf('60 اردو'));
+    await page.fill('#scr-note', 'Preserve revision context');
+    await page.selectOption('#scr-pace', '190');
+    assert.equal(await page.textContent('#scr-pace-label'), '190');
+    await page.locator('#scr-import-file').setInputFiles({ name: 'empty.txt', mimeType: 'text/plain', buffer: Buffer.from('   ') });
+    await page.locator('#toast').filter({ hasText: 'Draft kept' }).waitFor();
+    assert.equal(await body.inputValue(), long);
+    await body.fill('[SCENE 7]\nSpeech');
+    await page.click('#scr-insert-scene');
+    assert.match(await body.inputValue(), /\[SCENE 8\]/);
+    const tab = page.locator('[data-studio-tab="script"]');
+    await tab.focus();
+    await page.keyboard.press('ArrowRight');
+    assert.equal(await page.evaluate(() => document.activeElement.dataset.studioTab), 'thumbnails');
+    await page.keyboard.press('Home');
+    assert.equal(await page.inputValue('#scr-note'), 'Preserve revision context');
+    await page.click('[data-studio-tab="audio"]');
+    const raw = '1\n00:00:00,000 --> 00:00:09,000\nOne\nTwo Three\nFour\n \n2\n00:00:01,000 --> 00:00:02,000\nLast';
+    await page.locator('#sub-import-file').setInputFiles({ name: 'text.srt', mimeType: 'text/plain', buffer: Buffer.from(raw) });
+    await page.locator('[data-cue-text]').nth(1).waitFor();
+    await page.locator('[data-cue-text]').first().fill('Here\nNow Three\nFour');
+    assert.equal(await page.textContent('#studio-sub-live'), 'Here\nNow Three\nFour');
+    await page.locator('[data-cue-split]').first().click();
+    assert.equal(await page.locator('[data-cue-text]').first().inputValue(), 'Here\nNow');
+    await page.click('#sub-add');
+    assert.equal(await page.locator('[data-cue-start]').last().inputValue(), '00:00:09.100');
+    await page.evaluate(() => {
+      const jobs = Array.from({ length: 9 }, (_, i) => ({ id: 'job' + i, status: 'failed', stage: 'script' }));
+      window.renderJobs(jobs);
+      const picker = document.querySelector('[data-resume-stage-for="job8"]');
+      picker.value = 'seo';
+      picker.dispatchEvent(new window.Event('change'));
+      window.renderJobs(jobs);
+    });
+    assert.equal(await page.inputValue('[data-resume-stage-for="job8"]'), 'seo');
+  } finally { await page.close(); }
+}
+
 async function run() {
   const origin = process.env.STUDIO_ACCEPTANCE_URL;
   assert.match(origin, /^http:\/\/127\.0\.0\.1:\d+$/);
@@ -519,7 +568,8 @@ async function run() {
     await check316And317Subtitles(browser, origin);
     await check320BlankCanvasAnd321DuplicateHistory(browser, origin);
     await checkQualityPassAssertions(browser, origin);
-    console.log('Regressions #312-#321 + Quality pass browser checks passed');
+    await checkEditingSafety(browser, origin);
+    console.log('Creator Tools ownership, recovery, multilingual editing, keyboard and job selection checks passed');
   } finally {
     await browser.close();
   }

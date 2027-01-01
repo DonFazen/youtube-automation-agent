@@ -272,3 +272,145 @@ test('#320 intentionally blank thumbnail persists blank state without starter ar
   assert.equal(list[0].state.blank, true);
   assert.deepEqual(list[0].state.layers, []);
 });
+
+function studioTest(title, check) {
+  test(title, async t => {
+    const ctx = await makeIsolatedStudio('integrity');
+    t.after(() => ctx.cleanup());
+    await check(ctx);
+  });
+}
+
+async function oneWriter(write) {
+  const results = await Promise.allSettled([write('first'), write('second')]);
+  const winners = results.filter(r => r.status === 'fulfilled');
+  assert.equal(winners.length, 1);
+  const error = results.find(r => r.status === 'rejected').reason;
+  assert.equal(error.status, 409);
+  assert.equal(error.currentRevision, winners[0].value.revision);
+  return results[0].status === 'fulfilled' ? 'first' : 'second';
+}
+
+studioTest('#325 draft creation and updates each admit one writer per revision', async ({ service }) => {
+  for (const expectedRevision of [0, 1]) {
+    const body = await oneWriter(value => service.saveDraft('shared', { payload: { body: value }, expectedRevision }));
+    const saved = await service.getDraft('shared');
+    assert.equal(saved.revision, expectedRevision + 1);
+    assert.equal(saved.payload.body, body);
+  }
+});
+
+studioTest('#326 draft identities never alias through truncation', async ({ service }) => {
+  const scope = 'a'.repeat(120);
+  await service.saveDraft(scope, { payload: { body: 'original' } });
+  for (const method of ['saveDraft', 'getDraft', 'deleteDraft']) {
+    await assert.rejects(service[method](scope + 'b'), { status: 400 });
+  }
+  assert.equal((await service.getDraft(scope)).payload.body, 'original');
+});
+
+studioTest('#327 parallel first script revisions return a recoverable conflict', async ({ service }) => {
+  const body = await oneWriter(value => service.saveScriptRevision('shared', { body: value, baseRevision: 0 }));
+  assert.equal((await service.getScripts('shared')).revisions[0].body, body);
+});
+
+studioTest('#328 #329 approved revisions survive pagination and titles keep whole characters', async ({ service }) => {
+  const title = 'ب'.repeat(299) + '🎬 extra';
+  const first = await service.saveScriptRevision('long', { title, body: 'سلام', isDraft: false, isApproved: true });
+  assert.ok(first.title.isWellFormed() && first.title.length <= 300);
+  for (let i = 0; i < 100; i++) await service.saveScriptRevision('long', { body: String(i) });
+  const history = await service.getScripts('long');
+  assert.equal(history.revisions.length, 100);
+  assert.equal(history.approvedRevision, 1);
+});
+
+studioTest('#330 #331 invalid imports cannot replace a saved transcript', async ({ service }) => {
+  const cue = { id: 'a', start: 0, end: 1, text: 'سلام' };
+  await service.saveSubtitles('p', { cues: [cue] });
+  for (const invalid of [{}, { rawText: {} }, { rawText: 'broken' }, { rawText: '00:00 --> 00:01\nHi\n\nbad' },
+    { cues: [cue, { ...cue, start: 2, end: 3 }] }]) {
+    await assert.rejects(service.saveSubtitles('p', invalid), { status: 400 });
+  }
+  assert.deepEqual((await service.getSubtitles('p')).cues, [cue]);
+  assert.equal((await service.saveSubtitles('p', { cues: [] })).revision, 2);
+});
+
+test('#332 #333 keep whitespace-separated captions distinct and reject lossy exports', () => {
+  const { parseSubtitles } = require('../../utils/creator-studio-service');
+  const raw = 'WEBVTT\r\n\r\n00:00 --> 00:01\r\nسلام\r\n \t\r\n00:01 --> 00:02\r\nأهلاً';
+  const cues = parseSubtitles(raw);
+  assert.deepEqual(cues.map(c => c.text), ['سلام', 'أهلاً']);
+  for (const format of [formatVTT, formatSRT]) {
+    for (const text of ['one\n\ntwo', ' ', 'one\r\n \r\ntwo']) {
+      assert.throws(() => format([{ ...cues[0], text }]), { status: 400, message: /Cue 1/ });
+    }
+    assert.equal(parseSubtitles(format(cues)).length, 2);
+  }
+});
+
+studioTest('#334 #335 #336 #337 assets enforce media kind, UTF-8, normalized search and atomic links', async ({ service }) => {
+  const meta = { kind: 'subtitle', fileName: 'tiny.txt', name: 'ÉCOLE%_' };
+  for (const bad of [Buffer.from([65,66,255,67]), Buffer.from('ab\0c')]) {
+    await assert.rejects(service.uploadAsset(bad, meta), { status: 415 });
+  }
+  await assert.rejects(service.uploadAsset(Buffer.from('text'), { ...meta, kind: 'video' }), { status: 415 });
+  const asset = await service.uploadAsset(Buffer.from('Hi'), meta);
+  for (const search of ['ÉCOLE', 'école', 'e\u0301cole%_']) {
+    assert.equal((await service.listAssets({ search })).total, 1);
+  }
+  await Promise.all(['a', 'b', 'a'].map(id => service.reuseAssetInProject(asset.id, id)));
+  const row = await service.getAssetRow(asset.id);
+  assert.deepEqual(JSON.parse(row.linked_productions_json).sort(), ['a', 'b']);
+  await assert.rejects(service.deleteAsset(asset.id), { status: 409 });
+});
+
+studioTest('#338 missing thumbnail designs never orphan an upload', async ({ service }) => {
+  await assert.rejects(service.exportThumbnailImage('deleted', RED_PNG), { status: 404 });
+  assert.deepEqual(await fsp.readdir(service.assetsDir), []);
+});
+
+studioTest('#340 #341 damaged exports lose verification and download actions', async ({ service }) => {
+  const result = await service.createExport({ exportKind: 'script_txt', body: 'Original' });
+  const row = await service.getExportRow(result.id);
+  const file = service.safePath(row.relative_path, service.exportsDir);
+  assert.equal((await service.listExports(2.5))[0].verification.verified, true);
+  await fsp.truncate(file);
+  const [damaged] = await service.listExports();
+  assert.equal(damaged.status, 'damaged');
+  assert.equal(damaged.verification.verified, false);
+  assert.equal(damaged.downloadUrl, null);
+  await fsp.unlink(file);
+  assert.equal((await service.listExports())[0].status, 'missing');
+});
+
+studioTest('#342 waveform includes the final sample of uneven PCM buffers', async ({ service }) => {
+  const samples = 839;
+  const wav = Buffer.alloc(44 + samples * 2);
+  wav.write('RIFF'); wav.writeUInt32LE(wav.length - 8, 4); wav.write('WAVEfmt ', 8);
+  wav.writeUInt32LE(16, 16); wav.writeUInt16LE(1, 20); wav.writeUInt16LE(1, 22);
+  wav.writeUInt32LE(8000, 24); wav.writeUInt32LE(16000, 28);
+  wav.writeUInt16LE(2, 32); wav.writeUInt16LE(16, 34);
+  wav.write('data', 36); wav.writeUInt32LE(samples * 2, 40);
+  wav.writeInt16LE(32767, wav.length - 2);
+  const asset = await service.uploadAsset(wav, { kind: 'audio', fileName: 'peak.wav' });
+  const wave = await service.computeWaveform(asset.id, 40);
+  assert.equal(wave.peaks.length, 40);
+  assert.equal(wave.peaks.at(-1), 1);
+});
+
+studioTest('old asset tables migrate once and searchable names survive reopen', async ({ service, db }) => {
+  const asset = await service.uploadAsset(Buffer.from('OK'), { fileName: 'old.txt', kind: 'subtitle', name: 'École' });
+  await db.executeQuery('ALTER TABLE creator_assets DROP COLUMN search_text');
+  const reopened = new CreatorStudioService(db, { dataDir: service.baseDir });
+  const ensure = db.ensureCreatorStudioTables.bind(db);
+  let attempts = 0;
+  db.ensureCreatorStudioTables = async () => {
+    if (++attempts === 1) throw new Error('test migration failure');
+    return ensure();
+  };
+  await assert.rejects(reopened.getDraft('p'), /test migration failure/);
+  await Promise.all([reopened.getDraft('p'), reopened.getScripts('p')]);
+  const search = await reopened.listAssets({ search: 'école' });
+  assert.equal(search.items[0].id, asset.id);
+  assert.equal(attempts, 2);
+});

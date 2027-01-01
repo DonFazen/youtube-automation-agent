@@ -24,7 +24,9 @@ try {
   fs.writeFileSync(path.join(stage, 'package.json'), JSON.stringify({
     name: 'youtube-automation-offline-tools', version: source.version, private: true, main: 'index.js',
     description: 'Offline SRT, WebVTT and storyboard drafts from local files',
-    license: 'MIT', repository: source.repository, engines: source.engines, bin: commands
+    license: source.license, author: source.author, contributors: source.contributors,
+    repository: source.repository, homepage: source.homepage, bugs: source.bugs,
+    engines: source.engines, bin: commands
   }, null, 2));
   // Use the npm CLI that launched the script, including on Windows.
   const npm = process.env.npm_execpath;

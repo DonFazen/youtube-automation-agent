@@ -67,6 +67,11 @@ For a bug fix, run the smallest relevant test before and after your change. Use 
 
 ## Verification options
 
+- Run `npm run test:studio` for temporary SQLite fixtures and Creator Tools regressions. The service suite covers concurrent generation requests.
+- Run `npm run test:layout` for all 11 dashboard widths and both themes. Set `STUDIO_LAYOUT_DIR` to a private directory to save screenshots for inspection.
+- Run `npm run docs:check` for local Markdown links and `npm run docs:build` followed by `npm run test:guide` to verify the offline site. The guide builder accepts headings, plain paragraphs, inline code and shell or INI fences. Keep one blank line between blocks.
+- Review the [governance guide](GOVERNANCE.md) and [authorship notes](AUTHORS.md) when updating project metadata.
+
 - Run `npm run test:dashboard` after installing Chromium. The command uses disposable data, a private browser context and a simulated clipboard. Both browser checks must pass.
 - The **Manual verification** workflow runs only on request. Choose **windows-speech** to run the installed recognizer checks. A Windows runner missing the recognizer or voice cannot pass. The same checks run locally with `npm run test:speech`.
 - Choose **openssf-criticality** to request a public GitHub signal report using OpenSSF criticality_score v2.0.4 with deps.dev disabled. The score is a point-in-time estimate. Missing output fails the job and must not be interpreted as a zero score. Check hosted runner availability and costs before running either job.

@@ -17,7 +17,8 @@ class GenerationRecoveryService {
     const configured = options.maxAttempts ?? process.env.GENERATION_STAGE_MAX_ATTEMPTS;
     const attempts = typeof configured === 'string' ? Number(configured) : configured;
     this.maxAttempts = Number.isSafeInteger(attempts) && attempts > 0 ? attempts : 2;
-    this.baseDelayMs = Math.max(0, Number(options.baseDelayMs ?? process.env.GENERATION_RETRY_BASE_MS ?? 1000));
+    const delay = Number(options.baseDelayMs ?? process.env.GENERATION_RETRY_BASE_MS ?? 1000);
+    this.baseDelayMs = Number.isFinite(delay) && delay >= 0 ? delay : 1000;
   }
 
   async run(jobId, stage, progress, producer) {
@@ -79,15 +80,21 @@ class GenerationRecoveryService {
 
   async validateArtifact(stage, artifact) {
     if (!artifact || typeof artifact !== 'object') return false;
-    if (stage === 'strategy') return Boolean(artifact.topic);
-    if (stage === 'script') return Boolean(artifact.title && (artifact.fullScript || artifact.mainContent));
+    const text = value => typeof value === 'string' && value.trim().length > 0;
+    if (stage === 'strategy') return text(artifact.topic);
+    if (stage === 'script') {
+      const sections = artifact.mainContent?.sections;
+      const hasText = Array.isArray(sections) && sections.some(section =>
+        text(section?.content) || (Array.isArray(section?.content) && section.content.some(text)));
+      return text(artifact.title) && (text(artifact.fullScript) || text(artifact.mainContent) || hasText);
+    }
     if (stage === 'thumbnail') return this.validatePathArtifact(artifact.path);
-    if (stage === 'seo') return Boolean(artifact.title && artifact.description && Array.isArray(artifact.tags));
+    if (stage === 'seo') return text(artifact.title) && text(artifact.description) && Array.isArray(artifact.tags) && artifact.tags.every(text);
     if (stage === 'production') {
       const finalVideo = artifact.assets?.finalVideo;
       return Boolean(artifact.id && finalVideo?.path && await this.pathExists(finalVideo.path));
     }
-    if (stage === 'quality_review') return Boolean(artifact.contentId && artifact.reviewStatus);
+    if (stage === 'quality_review') return text(artifact.contentId) && text(artifact.reviewStatus);
     return false;
   }
 

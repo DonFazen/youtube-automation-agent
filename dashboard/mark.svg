@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 40" role="img" aria-label="YouTube Automation Agent">
+  <rect width="40" height="40" rx="10" fill="#151027"/>
+  <path d="M9 10a5 5 0 0 1 7-4l17 10a5 5 0 0 1 0 8l-7 4 2-8L9 9z" fill="#ceb5ff"/>
+  <path d="M9 10v20a5 5 0 0 0 7 4l4-3-5-4V13a6 6 0 0 1 5-5l-4-2a5 5 0 0 0-7 4" fill="#9570fa"/>
+  <path d="m11 31 17-11a5 5 0 0 0 2-6l3 2a5 5 0 0 1 0 8L16 34a5 5 0 0 1-6-1z" fill="#b18afa"/>
+  <path d="M12 14v12m5 4 13-8" stroke="#2b195e" stroke-width="1.6" stroke-dasharray="2.2 1.8"/>
+</svg>
