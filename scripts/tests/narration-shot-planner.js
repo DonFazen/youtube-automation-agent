@@ -27,6 +27,26 @@ async function narrationShotPlannerTests() {
     assert.equal(plan.shots[0].sourceEnd,plan.shots[1].sourceStart);
     mark('Adjacent Japanese sentences preserve exact source ranges without inserted spaces.');
   }
+  {
+    for(const expected of [
+      ['本当ですか？','はい！','次です。'],
+      ['「行こう！？」','『今？！』','出発。'],
+      ['驚いた！？!','次です。'],
+      ['「本当？」。','次。'],
+    ]) {
+      const text=expected.join('');
+      const {shots,narrationText}=buildShotPlan([{id:'full_width',scriptText:text}]);
+      assert.equal(narrationText,text);
+      assert.deepEqual(shots.map(shot=>shot.spokenText),expected);
+      let offset=0;
+      for(const shot of shots) {
+        assert.equal(shot.sourceStart,offset);
+        offset+=shot.spokenText.length;
+        assert.equal(shot.sourceEnd,offset);
+      }
+    }
+    mark('Full-width questions and exclamations keep punctuation runs and closing quotes with the preceding shot.');
+  }
   const scene={id:'disposable_scene',label:'Aru inspects the joint',scriptText:'Aru enters the woodland. He inspects the joint and then drops the tool. He feels frustrated.',flowMetadata:{characterMasterId:'disposable_original_master',characterRef:'Approved original face, simple limbs and clay wrap',visualIdentity:'Original birch, clay and teal palette',setting:'Illustrative woodland work area',lighting:'Soft daylight from camera left',propsContinuity:'Same notched handle and stone point',evidenceTier:'dramatized_illustration'}};
   {
     const before=JSON.stringify(scene),plan=buildShotPlan([scene],{duration:12});
