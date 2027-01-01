@@ -75,3 +75,53 @@ test('the scorer can sort rows and only the three activity signals are replaced'
   assert.throws(() => rescore(raw, counts, () => ''), /Invalid OpenSSF output/);
   assert.throws(() => rescore(raw, counts, text => fixture(text).replace('paginated', 'original')), /Missing OpenSSF/);
 });
+
+test('verified result uses the 90-day activity, even when a cursor omits the last link', () => {
+  const { rows, verifiedReport } = require('../growth/criticality');
+  // Reproduce the inputs from the January 1 verification run without any API credentials.
+  const raw = [
+    'legacy.created_since: 16', 'legacy.updated_since: 0', 'legacy.contributor_count: 39',
+    'legacy.org_count: 4', 'legacy.commit_frequency: 8.31', 'legacy.recent_release_count: 2',
+    'legacy.updated_issues_count: 0', 'legacy.closed_issues_count: 0',
+    'legacy.issue_comment_frequency: 0', 'legacy.github_mention_count: 0', 'default_score: 0.34455'
+  ].join('\n');
+  const since = '2026-10-03T12:24:56Z';
+  const counts = collect('fixture/project', since, endpoint => rows(endpoint,(bin,args)=>{
+    assert.equal(bin,'gh');
+    assert.deepEqual(args.slice(0,3),['api','--paginate',endpoint]);
+    assert.ok(endpoint.endsWith('per_page=100'));
+    const comments=endpoint.includes('/comments?');
+    return Array.from({length:comments?352:489},(_,i)=>{
+      const state=comments?'comment':i<473?'closed':'open';
+      return String(i+1)+'\t'+state;
+    }).join('\n');
+  }));
+  assert.deepEqual(counts,{updated:489,closed:473,comments:352,frequency:0.72});
+  const links=[{name:'Issues and PRs',next:true,last:false}];
+  const result=verifiedReport(raw,counts,since,links,csv=>{
+    const [header,original,corrected]=csv.split('\n');
+    assert.ok(corrected.endsWith(',489,473,0.72,0'));
+    return [header+',score',corrected+',0.43226',original+',0.34455'].join('\n');
+  });
+  assert.match(result.markdown,/^## Repository criticality · 0\.43226\n/);
+  assert.match(result.markdown,/next page without a last page/);
+  assert.match(result.markdown,/raw_collector_score: 0\.34455/);
+  assert.equal(result.outputs,'repository_score=0.43226\nraw_collector_score=0.34455\n');
+  assert.throws(()=>verifiedReport(raw,counts,since,links,()=>''),/Invalid OpenSSF output/);
+});
+
+test('zero activity stays zero and an unsupported higher raw count cannot inflate the result', () => {
+  const { verifiedReport } = require('../growth/criticality');
+  const raw = [
+    'legacy.created_since: 16', 'legacy.updated_since: 0', 'legacy.contributor_count: 39',
+    'legacy.org_count: 4', 'legacy.commit_frequency: 8.31', 'legacy.recent_release_count: 2',
+    'legacy.updated_issues_count: 489', 'legacy.closed_issues_count: 473',
+    'legacy.issue_comment_frequency: 0.72', 'legacy.github_mention_count: 0', 'default_score: 0.43226'
+  ].join('\n');
+  const result=verifiedReport(raw,activity('',''),'2026-10-03T12:24:56Z',[],csv=>{
+    const [header,original,corrected]=csv.split('\n');
+    return [header+',score',original+',0.43226',corrected+',0.34455'].join('\n');
+  });
+  assert.match(result.outputs,/^repository_score=0\.34455\n/);
+  assert.doesNotMatch(result.markdown,/next page without a last page/);
+});

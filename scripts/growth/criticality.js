@@ -5,8 +5,8 @@ const { execFileSync } = require('node:child_process');
 
 // GitHub can provide rel=next without rel=last. Let gh follow the cursor,
 // return one compact row per record and never log issue or comment bodies.
-function rows(endpoint) {
-  return execFileSync('gh', ['api', '--paginate', endpoint, '--jq',
+function rows(endpoint, run = execFileSync) {
+  return run('gh', ['api', '--paginate', endpoint, '--jq',
     '.[] | [.id, (.state // "comment")] | @tsv'], {
     encoding: 'utf8', maxBuffer: 32 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe']
   });
@@ -148,35 +148,70 @@ function collect(repo, since, fetchRows = rows) {
   return activity(fetchRows(endpoint + '?state=all&' + query), fetchRows(endpoint + '/comments?' + query));
 }
 
+// Keep externally collected values available for diagnosis. Only promote a
+// repository result after the pinned OpenSSF scorer validates both rows.
+function verifiedReport(raw, counts, since, links, run) {
+  const fields = parseSignals(raw);
+  const result = rescore(raw, counts, run);
+  const compare = [
+    ['Updated issues and PRs', 'updated_issues_count', counts.updated],
+    ['Closed among those records', 'closed_issues_count', counts.closed],
+    ['Conversation comments per record', 'issue_comment_frequency', counts.frequency]
+  ];
+  const changed = compare.some(([,key,value]) => fields['legacy.' + key] !== value);
+  const report = [
+    '## Repository criticality · ' + result.paginated,
+    '',
+    'OpenSSF v2.0.4 default weights with paginated GitHub activity. The 90-day window starts at ' + since + ' (UTC).',
+    '',
+    'Signal | All pages | Raw collector',
+    '--- | ---: | ---:',
+    ...compare.map(([name, key, value]) => [name, value, fields['legacy.' + key]].join(' | ')),
+    'Score | **' + result.paginated + '** | ' + result.original,
+    '',
+    counts.comments + ' conversation comments counted. The remaining seven inputs are unchanged. deps.dev is disabled.',
+    ''
+  ];
+  if (changed && links.some(link => link.next && !link.last)) {
+    report.push('GitHub supplied a next page without a last page. The raw collector can miss records in that case. The repository count follows every next link and counts distinct IDs.', '');
+  } else if (changed) {
+    report.push('The collector and paginated counts differ. Compare the inputs and collection times before attributing the difference to pagination.', '');
+  }
+  report.push('This run does not change scores calculated independently by external services.',
+    '', '<details><summary>Raw collector diagnostics</summary>', '');
+  for (const {name,next,last} of links) {
+    report.push(name + ' pagination · next link ' + (next ? 'present' : 'absent') +
+      ', last link ' + (last ? 'present' : 'absent') + '.', '');
+  }
+  report.push('```', ...columns.map(key => key + ': ' + fields[key]), 'raw_collector_score: ' + result.original, '```', '</details>');
+  return {
+    markdown: report.join('\n'),
+    outputs: 'repository_score=' + result.paginated + '\nraw_collector_score=' + result.original + '\n'
+  };
+}
+
 if (require.main === module) {
   const since = new Date(Date.now() - 90 * 86400000).toISOString().split('.')[0] + 'Z';
-  const counts = collect(process.env.GITHUB_REPOSITORY, since);
-  const report = [
-    '### GitHub activity from all pages',
-    '90 days since ' + since + ' (UTC). Includes pull requests and their conversation comments.',
-    '', 'Updated records | Closed among updated | Comments | Comments per record',
-    '--- | --- | --- | ---',
-    [counts.updated, counts.closed, counts.comments, counts.frequency].join(' | '), ''
-  ];
-  if (process.argv[2]) {
-    const raw = fs.readFileSync(process.argv[2], 'utf8');
-    if (process.env.GITHUB_ACTIONS === 'true' || process.argv.includes('--verify')) {
-      const endpoint = 'repos/' + process.env.GITHUB_REPOSITORY + '/issues';
-      for (const [name, path] of [['Issues and PRs', '?state=all&'], ['Comments', '/comments?']]) {
-        const links = probe(endpoint + path + 'since=' + since + '&per_page=1');
-        report.push(name + ' (one row per page) — next link ' + (links.next ? 'present' : 'absent') +
-          ', last link ' + (links.last ? 'present' : 'absent') + '.', '');
-      }
-      const result = rescore(raw, counts);
-      report.push('### OpenSSF v2.0.4 with default weights',
-        'Using paginated GitHub activity, the scorer returned **' + result.paginated + '**.',
-        '', 'The unmodified collector returned **' + result.original + '**.',
-        'Both rows were checked with the same OpenSSF scorer. Only updated records, closed records and comments per record are recalculated.',
-        'This repository check does not change scores calculated by external services.');
-    } else {
-      report.push('Local estimate using counted rows: **' + estimate(raw, counts) + '**.');
-    }
+  const repo = process.env.GITHUB_REPOSITORY;
+  const verify = process.env.GITHUB_ACTIONS === 'true' || process.argv.includes('--verify');
+  const file = process.argv[2];
+  if (verify && (!file || file.startsWith('--'))) throw Error('Supply the raw collector output for verification');
+  const counts = collect(repo, since);
+  if (verify) {
+    const raw = fs.readFileSync(file, 'utf8');
+    const endpoint = 'repos/' + repo + '/issues';
+    const links = [['Issues and PRs', '?state=all&'], ['Comments', '/comments?']].map(([name,path]) => ({
+      name, ...probe(endpoint + path + 'since=' + since + '&per_page=1')
+    }));
+    const report = verifiedReport(raw, counts, since, links);
+    if (process.env.GITHUB_OUTPUT) fs.appendFileSync(process.env.GITHUB_OUTPUT, report.outputs);
+    console.log(report.markdown);
+  } else {
+    console.log('90 days since ' + since + ' (UTC). Includes pull requests and their conversation comments.');
+    console.log('Updated records | Closed among updated | Comments | Comments per record');
+    console.log('--- | --- | --- | ---');
+    console.log([counts.updated,counts.closed,counts.comments,counts.frequency].join(' | '));
+    if (file) console.log('Local estimate using counted rows: **' + estimate(fs.readFileSync(file,'utf8'), counts) + '**.');
   }
-  console.log(report.join('\n'));
 }
-module.exports = { activity, estimate, collect, pageLinks, rescore };
+module.exports = { activity, estimate, collect, pageLinks, rescore, rows, verifiedReport };

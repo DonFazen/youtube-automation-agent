@@ -1,6 +1,12 @@
 name: Manual verification
 
 on:
+  push:
+    branches: [master]
+    paths:
+      - 'scripts/growth/criticality.js'
+      - 'scripts/tests/criticality.test.js'
+      - '.github/workflows/manual-verification.yml'
   workflow_dispatch:
     inputs:
       check:
@@ -35,7 +41,10 @@ jobs:
       contents: read
       issues: read
       pull-requests: read
-    if: inputs.check == 'openssf-criticality'
+    if: github.event_name == 'push' || inputs.check == 'openssf-criticality'
+    outputs:
+      repository_score: ${{ steps.report.outputs.repository_score }}
+      raw_collector_score: ${{ steps.report.outputs.raw_collector_score }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -45,6 +54,8 @@ jobs:
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: 24
+      - name: Test pagination and scoring invariants
+        run: node --test scripts/tests/criticality.test.js
       - name: Install the versioned OpenSSF tool
         run: go install github.com/ossf/criticality_score/v2/cmd/criticality_score@v2.0.4
       - name: Collect public GitHub signals without Google Cloud
@@ -54,18 +65,16 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          "$(go env GOPATH)/bin/criticality_score" -depsdev-disable "$TARGET" | tee score.txt
-          grep -E '^default_score: [0-9]' score.txt >> "$GITHUB_STEP_SUMMARY"
-          {
-            echo '### OpenSSF v2.0.4 inputs (deps.dev disabled)'
-            echo '```'
-            grep '^legacy\.' score.txt
-            echo '```'
-          } >> "$GITHUB_STEP_SUMMARY"
-      - name: Count actual GitHub records and compare activity
+          "$(go env GOPATH)/bin/criticality_score" -depsdev-disable "$TARGET" > "$RUNNER_TEMP/collector.txt"
+      - name: Verify and report criticality across all GitHub pages
+        id: report
         env:
           GH_TOKEN: ${{ github.token }}
         shell: bash
         run: |
           set -euo pipefail
-          node scripts/growth/criticality.js score.txt | tee -a "$GITHUB_STEP_SUMMARY"
+          node scripts/growth/criticality.js "$RUNNER_TEMP/collector.txt" --verify | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Show repository result
+        env:
+          RESULT: ${{ steps.report.outputs.repository_score }}
+        run: echo "::notice title=Repository criticality (paginated GitHub activity)::$RESULT"
