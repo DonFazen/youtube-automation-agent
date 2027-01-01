@@ -87,6 +87,43 @@ test('#462 #463 malformed retry settings still run one attempt and reject blank 
   assert.equal(await service.validateArtifact('script', { title: 'a', mainContent: {} }), false);
 });
 
+test('#462 recovery reuses supported script formats without rerunning the producer', async t => {
+  const { db } = await fixture(t);
+  const service = new GenerationRecoveryService(db);
+  for (const body of [
+    { fullScript: 'Narration' },
+    { mainContent: 'Narration' },
+    { mainContent: { sections: [{ content: 'Narration' }] } },
+    { mainContent: { sections: [{ content: [' ', 'Narration'] }] } }
+  ]) {
+    const job = await db.createGenerationJob();
+    const artifact = { title: 'Example', ...body };
+    await db.saveGenerationCheckpoint(job.id, 'script', { status: 'completed', artifact });
+    const result = await service.run(job.id, 'script', 20, () => assert.fail('Script regenerated'));
+    assert.deepEqual(result, artifact);
+  }
+});
+
+test('#462 recovery replaces empty script checkpoints and discards stale SEO', async t => {
+  const { db } = await fixture(t);
+  const service = new GenerationRecoveryService(db);
+  const replacement = { title: 'Example', fullScript: 'New narration' };
+  for (const mainContent of [[], { sections: [] }, { sections: [{ content: [' ', null] }] }]) {
+    const job = await db.createGenerationJob();
+    await db.saveGenerationCheckpoint(job.id, 'script', {
+      status: 'completed', artifact: { title: 'Example', mainContent }
+    });
+    await db.saveGenerationCheckpoint(job.id, 'seo', {
+      status: 'completed', artifact: { title: 'Old', description: 'Old description', tags: ['old'] }
+    });
+    assert.deepEqual(await service.run(job.id, 'script', 20, async () => replacement), replacement);
+    const saved = await db.getGenerationCheckpoint(job.id, 'script');
+    assert.equal(saved.status, 'completed');
+    assert.deepEqual(saved.artifact, replacement);
+    assert.equal(await db.getGenerationCheckpoint(job.id, 'seo'), null);
+  }
+});
+
 test('#464 approval is independent of successful scheduling', async () => {
   for (const scheduledFor of [null, '2027-01-03T03:00:00Z']) {
     let saved;
