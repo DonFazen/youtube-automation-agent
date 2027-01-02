@@ -2,7 +2,20 @@ const assert = require('node:assert/strict');
 const test = require('node:test');
 const { GrowthExperimentService } = require('../../utils/growth-experiment-service');
 
-function serviceFor(samples = []) {
+function traffic(armId, browse) {
+  return { armId, trafficSources: [
+    { source: 'browse', percentage: browse },
+    { source: 'search', percentage: 100 - browse }
+  ] };
+}
+
+function samplesFor(shiftedArm) {
+  return ['control', 'variant'].flatMap(id => id === shiftedArm
+    ? [traffic(id, 100), traffic(id, 0)]
+    : [traffic(id, 50), traffic(id, 50)]);
+}
+
+function serviceFor(samples = samplesFor()) {
   return new GrowthExperimentService({
     listExperimentSamples: async () => samples,
     updateExperimentArm: async () => {}
@@ -68,4 +81,27 @@ test('an explicit zero limit still allows a win when there is no regression or s
   }, { variant: { averageViewPercentage: 55 } }));
   assert.equal(result.guardrails.passed, true);
   assert.equal(result.winnerArmId, 'variant');
+});
+
+for (const id of ['control', 'variant']) {
+  test(`a traffic shift on the ${id} prevents a winner`, async () => {
+    const result = await serviceFor(samplesFor(id)).evaluate(experiment({ maximumTrafficSourceShiftPoints: 20 }));
+    assert.equal(result.guardrails.trafficSourceShiftPoints, 100);
+    assert.equal(result.guardrails.passed, false);
+    assert.equal(result.winnerArmId, null);
+    assert.ok(result.reason.includes(id));
+  });
+}
+
+test('a stable comparison allows the higher CTR to win', async () => {
+  const result = await serviceFor().evaluate(experiment({ maximumTrafficSourceShiftPoints: 20 }));
+  assert.equal(result.guardrails.trafficSourceShiftPoints, 0);
+  assert.equal(result.guardrails.passed, true);
+  assert.equal(result.winnerArmId, 'variant');
+});
+
+test('one missing control sample leaves the comparison inconclusive', async () => {
+  const result = await serviceFor(samplesFor().slice(1)).evaluate(experiment({}));
+  assert.equal(result.guardrails.passed, false);
+  assert.equal(result.winnerArmId, null);
 });

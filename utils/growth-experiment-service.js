@@ -365,7 +365,10 @@ class GrowthExperimentService {
     const retentionDrop = control && best.id !== control.id
       ? Number((best.result.averageViewPercentage - control.result.averageViewPercentage).toFixed(2))
       : 0;
-    const trafficShift = best.result.trafficSourceShiftPoints;
+    const missingTraffic = arms.find(arm => !Number.isFinite(arm.result.trafficSourceShiftPoints));
+    const largestShift = arms.reduce((a, b) =>
+      a.result.trafficSourceShiftPoints >= b.result.trafficSourceShiftPoints ? a : b);
+    const trafficShift = missingTraffic ? null : largestShift.result.trafficSourceShiftPoints;
     const guardrails = experiment.guardrails || {};
     const retentionLimit = guardrails.maximumRetentionDropPoints === undefined || guardrails.maximumRetentionDropPoints === null
       ? 5
@@ -373,7 +376,7 @@ class GrowthExperimentService {
     const trafficLimit = guardrails.maximumTrafficSourceShiftPoints === undefined || guardrails.maximumTrafficSourceShiftPoints === null
       ? 20
       : Number(guardrails.maximumTrafficSourceShiftPoints);
-    const guardrailsPassed = arms.every(arm => Number.isFinite(arm.result.trafficSourceShiftPoints)) && retentionDrop >= -retentionLimit
+    const guardrailsPassed = trafficShift !== null && retentionDrop >= -retentionLimit
       && trafficShift <= trafficLimit;
     Object.assign(result, {
       zScore: Number(zScore.toFixed(3)),
@@ -384,8 +387,12 @@ class GrowthExperimentService {
     });
     if (zScore < 1.96) {
       result.reason = 'Inconclusive: the leading arm did not clear the 95% evidence threshold.';
+    } else if (missingTraffic) {
+      result.reason = `Inconclusive: missing traffic evidence for arm ${missingTraffic.id}.`;
+    } else if (trafficShift > trafficLimit) {
+      result.reason = `Inconclusive: arm ${largestShift.id} exceeded the traffic-mix guardrail.`;
     } else if (!guardrailsPassed) {
-      result.reason = 'Inconclusive: the leading arm regressed a retention or traffic-mix guardrail.';
+      result.reason = 'Inconclusive: the leading arm regressed the retention guardrail.';
     } else {
       result.winnerArmId = best.id;
       result.confidence = zScore >= 2.576 ? 'high' : 'medium';
