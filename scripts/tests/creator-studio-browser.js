@@ -2,6 +2,7 @@
 const { chromium } = require('playwright');
 const assert = require('node:assert/strict');
 const { readFile } = require('node:fs/promises');
+const { formatVTT } = require('../../utils/creator-studio-service');
 
 async function exportSrt(page) {
   const [download] = await Promise.all([page.waitForEvent('download'), page.click('#sub-export-srt')]);
@@ -274,6 +275,44 @@ async function checkCueImport(page) {
   await upload('valid.vtt', 'WEBVTT\n\nNOTE editor note\n\n00:00:07.125 --> 00:00:08.500\n日本語\n');
   await page.locator('#toast').filter({ hasText: 'Imported 1 subtitle' }).waitFor();
   assert.equal(await exportSrt(page), '1\n00:00:07,125 --> 00:00:08,500\n日本語\n');
+}
+
+async function checkVttPlayback(page) {
+  const texts = ['Step A --> Step B', 'Use <name> & 2 < 3', 'آج <آپ> & 日本語\nsecond line', 'End'];
+  const time = (i, mark) => `00:00:0${i}${mark}000`;
+  const srt = texts.map((text, i) => `${i + 1}\n${time(i, ',')} --> ${time(i + 1, ',')}\n${text}\n`).join('\n');
+  const picker = page.locator('#sub-import-file');
+  const upload = async (name, text) => {
+    await page.locator('#toast').evaluate(el => { el.textContent = ''; });
+    await picker.setInputFiles({ name, mimeType: 'text/plain', buffer: Buffer.from(text) });
+    await page.locator('#toast').filter({ hasText: `Imported ${texts.length} subtitle` }).waitFor();
+  };
+  // What the browser's own WebVTT parser shows for each cue.
+  const played = vtt => page.evaluate(async source => {
+    const video = document.createElement('video');
+    const track = document.createElement('track');
+    const url = URL.createObjectURL(new window.Blob([source], { type: 'text/vtt' }));
+    try {
+      const loaded = new Promise((resolve, reject) => { track.onload = resolve; track.onerror = () => reject(new Error('track failed to load')); });
+      video.append(track);
+      document.body.append(video);
+      track.track.mode = 'hidden';
+      track.src = url;
+      await loaded;
+      return [...track.track.cues].map(cue => cue.getCueAsHTML().textContent);
+    } finally {
+      video.remove();
+      URL.revokeObjectURL(url);
+    }
+  }, vtt);
+
+  await upload('literal.srt', srt);
+  const exported = await exportVtt(page);
+  assert.deepEqual(await played(exported), texts);
+  assert.deepEqual(await played(formatVTT(texts.map((text, i) => ({ start: i, end: i + 1, text })))), texts);
+  await upload('again.vtt', exported);
+  assert.deepEqual(await page.locator('[data-cue-text]').evaluateAll(items => items.map(el => el.value)), texts);
+  assert.equal(await exportSrt(page), srt);
 }
 
 async function checkCueOffsets(page) {
@@ -1096,7 +1135,7 @@ async function check() {
     await failedPage.close();
     // Chromium can suppress the 11th rapid download in one tab. Isolate
     // subtitle scenarios while still downloading and reading every export.
-    for (const scenario of [checkCueSplitFormatting, checkCueImport, checkCueOffsets, checkCuePlayback, checkCueTimingRefresh, checkUnreadableCueTime, checkLiveSubtitleStyle, checkFailedSubtitleLoad, checkSubtitleUnsavedProjectSwitch]) {
+    for (const scenario of [checkCueSplitFormatting, checkCueImport, checkVttPlayback, checkCueOffsets, checkCuePlayback, checkCueTimingRefresh, checkUnreadableCueTime, checkLiveSubtitleStyle, checkFailedSubtitleLoad, checkSubtitleUnsavedProjectSwitch]) {
       const audioPage = await browser.newPage();
       audioPage.on('pageerror', e => errors.push(e.message));
       try {

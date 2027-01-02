@@ -146,8 +146,24 @@ function formatTimestamp(seconds, separator = '.') {
   return `${String(hrs).padStart(2, '0')}:${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}${separator}${String(ms).padStart(3, '0')}`;
 }
 
+// A WebVTT player reads cue text as markup, so "<name>" and "-->" vanish unless escaped.
+function escapeVttText(text) {
+  return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+}
+
+const VTT_ENTITIES = { amp: '&', lt: '<', gt: '>', nbsp: '\u00a0', lrm: '\u200e', rlm: '\u200f' };
+
+// Reads WebVTT cue text as a player shows it. Anything that is not a WebVTT tag stays,
+// so files exported before "<name>" was escaped still import in full.
+function decodeVttText(text) {
+  return text
+    .replace(/<\/?(?:c|i|b|u|ruby|rt|v|lang)(?:\.[^\s<>]*)?(?:[ \t][^<>]*)?>|<[\d:]+\.\d{3}>/g, '')
+    .replace(/&(amp|lt|gt|nbsp|lrm|rlm);/g, (_, name) => VTT_ENTITIES[name]);
+}
+
 function parseSubtitles(rawText, { strict = false } = {}) {
   const normalized = String(rawText || '').replace(/^\uFEFF/, '').replace(/\r\n/g, '\n').replace(/\r/g, '\n');
+  const isVtt = /^WEBVTT\b/i.test(normalized);
   const stripped = normalized.replace(/^WEBVTT[^\n]*\n+/i, '').trim();
   if (!stripped) return [];
   const blocks = stripped.split(/\n(?:[ \t]*\n)+/);
@@ -164,11 +180,13 @@ function parseSubtitles(rawText, { strict = false } = {}) {
     if (!match) { malformed(); continue; }
     const start = parseTimestamp(match[1]);
     const end = parseTimestamp(match[2]);
-    const text = lines.slice(timeIdx + 1).join('\n').trim();
-    if (start === null || end === null || !text || (strict && /(?:^|\n)[\d:,.]+\s*-->/.test(text))) {
+    const raw = lines.slice(timeIdx + 1).join('\n').trim();
+    if (start === null || end === null || !raw || (strict && /(?:^|\n)[\d:,.]+\s*-->/.test(raw))) {
       malformed();
       continue;
     }
+    const text = isVtt ? decodeVttText(raw).trim() : raw;
+    if (!text) continue; // Only markup or "&nbsp;": a player shows nothing here.
     cues.push({ id: makeId('cue'), start, end, text });
   }
   return cues;
@@ -284,7 +302,7 @@ function formatVTT(cues = [], style = {}) {
   const align = ['start', 'center', 'end'].includes(safeStyle.align) ? ` align:${safeStyle.align}` : '';
   const line = safeStyle.position === 'top' ? ' line:8%' : safeStyle.position === 'middle' ? ' line:50%' : '';
   const settings = `${align}${line}`;
-  const body = cues.map((cue, idx) => `${idx + 1}\n${formatTimestamp(cue.start, '.')} --> ${formatTimestamp(cue.end, '.')}${settings}\n${String(cue.text || '').trim()}\n`).join('\n');
+  const body = cues.map((cue, idx) => `${idx + 1}\n${formatTimestamp(cue.start, '.')} --> ${formatTimestamp(cue.end, '.')}${settings}\n${escapeVttText(String(cue.text || '').trim())}\n`).join('\n');
   return `WEBVTT\n\n${styleBlock}${body}`;
 }
 

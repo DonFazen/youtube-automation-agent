@@ -348,6 +348,34 @@ test('#332 #333 keep whitespace-separated captions distinct and reject lossy exp
   }
 });
 
+test('#497 WebVTT keeps literal caption text and reads it back', () => {
+  const { parseSubtitles } = require('../../utils/creator-studio-service');
+  const at = (text, i) => ({ id: `c${i}`, start: i, end: i + 1, text });
+  const texts = ['Step A --> Step B', 'Use <name> & 2 < 3', '00:01 --> 00:02', 'Type &lt; or &amp;amp;', '<b>bold</b>', 'آج <آپ>\nدوسری & سطر'];
+  const cues = texts.map(at);
+  const vtt = formatVTT(cues);
+  const body = vtt.split('\n').filter(line => !/^\d\d:/.test(line)).join('\n');
+  assert.doesNotMatch(body, /[<>]/);
+  assert.match(vtt, /\nStep A --&gt; Step B\n/);
+  assert.match(vtt, /\nUse &lt;name&gt; &amp; 2 &lt; 3\n/);
+  assert.deepEqual(parseSubtitles(vtt, { strict: true }).map(c => c.text), texts);
+  const srt = formatSRT(cues.filter((_, i) => i !== 2));
+  assert.match(srt, /\nUse <name> & 2 < 3\n/);
+  assert.match(srt, /\nType &lt; or &amp;amp;\n/);
+  assert.deepEqual(parseSubtitles(srt, { strict: true }).map(c => c.text), texts.filter((_, i) => i !== 2));
+});
+
+test('#497 WebVTT import drops markup but keeps text that only looks like it', () => {
+  const { parseSubtitles } = require('../../utils/creator-studio-service');
+  const read = (text, header = 'WEBVTT\n\n') => parseSubtitles(`${header}00:00 --> 00:01\n${text}`).map(c => c.text);
+  assert.deepEqual(read('<v.loud Mary>Hi</v> <i>there</i> <00:00:00.500><c.red.big>now</c>'), ['Hi there now']);
+  assert.deepEqual(read('a&nbsp;b&lrm;c&rlm;d'), ['a\u00a0b\u200ec\u200fd']);
+  assert.deepEqual(read('Use <name>, <video> and 2 < 3 &copy; AT&T'), ['Use <name>, <video> and 2 < 3 &copy; AT&T']);
+  const blank = 'WEBVTT\n\n00:00 --> 00:01\n&nbsp;\n\n00:01 --> 00:02\n<i></i>\n\n00:02 --> 00:03\nlast';
+  assert.deepEqual(parseSubtitles(blank, { strict: true }).map(c => c.text), ['last'], 'a cue that shows nothing is skipped');
+  assert.deepEqual(read('<i>Hi</i> &amp; bye', ''), ['<i>Hi</i> &amp; bye'], 'SRT text is not decoded');
+});
+
 studioTest('#334 #335 #336 #337 assets enforce media kind, UTF-8, normalized search and atomic links', async ({ service }) => {
   const meta = { kind: 'subtitle', fileName: 'tiny.txt', name: 'ÉCOLE%_' };
   for (const bad of [Buffer.from([65,66,255,67]), Buffer.from('ab\0c')]) {
