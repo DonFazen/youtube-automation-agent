@@ -215,14 +215,24 @@ Comments: ${JSON.stringify(payload)}`;
   }
 
   normalizeAnalysis(raw, comments) {
-    const known = new Set(comments.map(comment => comment.commentId));
+    const known = new Map(comments.map(comment => [comment.commentId, comment.flags || []]));
     const perComment = new Map();
+    const unclear = new Set();
     for (const entry of raw?.comments || []) {
       if (!known.has(entry?.commentId)) continue;
-      const flags = (Array.isArray(entry.flags) ? entry.flags : []).filter(flag => COMMENT_FLAGS.includes(flag));
+      const supplied = Array.isArray(entry.flags) ? entry.flags : [null];
+      const flags = supplied.filter(flag => COMMENT_FLAGS.includes(flag));
+      if (flags.length < supplied.length) unclear.add(entry.commentId);
+      // Only an empty list says "no flags". "SPAM" or null in the list is not proof that a comment is clean.
+      if (supplied.length && !flags.length) continue;
       const sentiment = ['positive', 'neutral', 'negative'].includes(entry.sentiment) ? entry.sentiment : 'neutral';
       const previous = perComment.get(entry.commentId)?.flags || [];
       perComment.set(entry.commentId, { flags: [...new Set([...previous, ...flags])], sentiment });
+    }
+    // A partly readable answer can add flags, but it cannot clear an existing quarantine.
+    for (const commentId of unclear) {
+      const entry = perComment.get(commentId);
+      if (entry) entry.flags = [...new Set([...entry.flags, ...known.get(commentId).filter(flag => QUARANTINE_FLAGS.includes(flag))])];
     }
     const themes = (Array.isArray(raw?.themes) ? raw.themes : [])
       .map(theme => ({
@@ -232,7 +242,7 @@ Comments: ${JSON.stringify(payload)}`;
         commentIds: [...new Set(
           (Array.isArray(theme?.commentIds) ? theme.commentIds : [])
             .filter(id => known.has(id))
-            .filter(id => !(perComment.get(id)?.flags || []).some(flag => QUARANTINE_FLAGS.includes(flag)))
+            .filter(id => !(perComment.get(id)?.flags || known.get(id)).some(flag => QUARANTINE_FLAGS.includes(flag)))
         )]
       }))
       .filter(theme => theme.title && theme.commentIds.length >= 2)

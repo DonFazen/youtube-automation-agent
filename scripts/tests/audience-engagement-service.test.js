@@ -229,3 +229,96 @@ test('#412–416 viewer eligibility, distinct authors and fallback quarantine',a
   assert.ok((await db.getAudienceComment('a')).flags.includes('spam'));
   assert.deepEqual(await service.refreshAudienceRecommendations('video',{analysisMethod:'ai',themes:[{title:'Video',kind:'request',count:3,commentIds:['a','b','c']}]}),[]);
 });
+
+test('#493 a malformed classification cannot clear an existing quarantine', async t => {
+  let reply;
+  const { service, db, create } = await setup(t, {}, { isAvailable: () => true, generateText: async () => JSON.stringify(reply) });
+  for (const id of ['a', 'b', 'c']) await create(id);
+  const flags = async id => (await db.getAudienceComment(id)).flags;
+  const attention = insight => insight.attentionFlags.map(item => [item.commentId, item.categories]);
+  const malformed = [{ flags: 'spam' }, {}, { flags: null }, { flags: { spam: true } }, { flags: ['SPAM'] }, { flags: [null] }];
+  const themes = [{ title: 'Lenses', kind: 'request', commentIds: ['a', 'b', 'c'] }];
+
+  for (const fields of malformed) {
+    const label = JSON.stringify(fields);
+    await db.setAudienceCommentAnalysis('a', ['spam']);
+    await db.setAudienceCommentAnalysis('b', []);
+    await db.setAudienceCommentAnalysis('c', ['scam']);
+    const bad = { commentId: 'a', sentiment: 'negative', ...fields };
+
+    reply = { comments: [bad], themes };
+    let insight = await service.analyzeVideo('video');
+    assert.equal(insight.analysisMethod, 'fallback', label);
+    assert.ok((await flags('a')).includes('spam'), label);
+    assert.deepEqual(attention(insight).sort(), [['a', ['spam']], ['c', ['scam']]], label);
+    assert.equal(service.replyEligible(await db.getAudienceComment('a')), false, label);
+
+    // The valid entries of a mixed batch still count, and an empty list still clears.
+    reply = { comments: [bad, { commentId: 'b', sentiment: 'positive', flags: ['question'] }, { commentId: 'c', sentiment: 'neutral', flags: [] }], themes };
+    insight = await service.analyzeVideo('video');
+    assert.equal(insight.analysisMethod, 'ai', label);
+    assert.equal(insight.analyzedCount, 2, label);
+    assert.deepEqual(insight.sentiment, { method: 'ai', positive: 1, neutral: 1, negative: 0 }, label);
+    assert.ok((await flags('a')).includes('spam'), label);
+    assert.deepEqual([await flags('b'), await flags('c')], [['question'], []], label);
+    assert.deepEqual(attention(insight), [['a', ['spam']]], label);
+    assert.deepEqual(insight.themes.map(theme => theme.commentIds), [['b', 'c']], label);
+  }
+});
+
+test('#493 a partly malformed flag list cannot clear an existing quarantine', async t => {
+  let reply;
+  const { service, db, create } = await setup(t, {}, { isAvailable: () => true, generateText: async () => JSON.stringify(reply) });
+  for (const id of ['a', 'b', 'c', 'd']) await create(id);
+  const themes = [{ title: 'Lenses', kind: 'request', commentIds: ['a', 'b', 'c', 'd'] }];
+  const clean = { commentId: 'a', sentiment: 'neutral', flags: [] };
+  const partly = flags => ({ commentId: 'a', sentiment: 'neutral', flags });
+  // [flags stored before, entries for comment a, flags stored after]
+  const cases = [
+    [['spam'], [partly(['question', 'SPAM'])], ['question', 'spam']],
+    [['spam'], [partly(['question', null])], ['question', 'spam']],
+    [['spam'], [partly(['question', 'spam'])], ['question', 'spam']],
+    [['spam'], [partly(['scam', null])], ['scam', 'spam']],
+    [[], [partly(['spam', null])], ['spam']],
+    [['spam'], [partly(['SPAM']), clean], ['spam']],
+    [['spam'], [clean, partly(['question', null])], ['question', 'spam']],
+    // Only quarantine is kept, and a fully valid answer can still clear it.
+    [['praise'], [partly(['question', null])], ['question']],
+    [['spam'], [partly(['question'])], ['question']],
+    [['spam'], [clean], []]
+  ];
+
+  for (const [before, entries, after] of cases) {
+    for (const alone of [true, false]) {
+      const label = JSON.stringify({ before, entries, alone });
+      await db.setAudienceCommentAnalysis('a', before);
+      await db.setAudienceCommentAnalysis('b', []);
+      await db.setAudienceCommentAnalysis('c', ['scam']);
+      await db.setAudienceCommentAnalysis('d', []);
+      reply = {
+        comments: alone ? entries : [
+          ...entries,
+          { commentId: 'b', sentiment: 'positive', flags: ['question'] },
+          { commentId: 'c', sentiment: 'neutral', flags: [] },
+          { commentId: 'd', sentiment: 'neutral', flags: ['question', 'spam'] }
+        ],
+        themes
+      };
+      const insight = await service.analyzeVideo('video');
+      const stored = await db.getAudienceComment('a');
+      const quarantine = after.filter(flag => flag !== 'question');
+      const flagged = Object.fromEntries(insight.attentionFlags.map(item => [item.commentId, item.categories]));
+
+      assert.equal(insight.analysisMethod, 'ai', label);
+      assert.deepEqual(stored.flags, after, label);
+      assert.deepEqual(flagged.a || [], quarantine, label);
+      assert.equal(service.replyEligible(stored), !quarantine.length, label);
+      if (alone) continue;
+      assert.equal(insight.analyzedCount, 4, label);
+      assert.deepEqual((await db.getAudienceComment('b')).flags, ['question'], label);
+      assert.deepEqual((await db.getAudienceComment('c')).flags, [], label);
+      assert.deepEqual(flagged.d, ['spam'], label);
+      assert.deepEqual(insight.themes[0].commentIds, quarantine.length ? ['b', 'c'] : ['a', 'b', 'c'], label);
+    }
+  }
+});
